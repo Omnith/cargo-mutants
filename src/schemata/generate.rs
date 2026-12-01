@@ -714,7 +714,7 @@ pub(super) mod test {
         let code = "fn f() -> u32 {\n    1 + 2\n}\n";
         let schema = render(code, Vec::new(), None);
         assert_eq!(schema.text, code);
-        assert!(schema.arms.is_empty());
+        assert_eq!(schema.arms, [] as [ArmRange; 0]);
     }
 
     #[test]

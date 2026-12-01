@@ -699,7 +699,7 @@ mod test {
             vec![run("t", 0.1, Isolated::Passed, &["add", "external"])],
             0,
         );
-        assert!(external.unattributed_functions().is_empty());
+        assert_eq!(external.unattributed_functions(), [] as [String; 0]);
         assert_eq!(external.plan(lib(), unexecuted), Plan::Uncovered);
         let child = coverage(vec![run("spawns", 0.1, Isolated::Passed, &["unmapped"])], 0);
         assert_eq!(child.unattributed_functions(), ["unmapped"]);
@@ -717,7 +717,7 @@ mod test {
     #[test]
     #[allow(clippy::single_range_in_vec_init)] // a list of one range is intended
     fn batches_double_in_size() {
-        assert!(batches(0).is_empty());
+        assert_eq!(batches(0), [] as [Range<usize>; 0]);
         assert_eq!(batches(1), [0..1]);
         assert_eq!(batches(6), [0..1, 1..3, 3..6]);
         assert_eq!(batches(7), [0..1, 1..3, 3..7]);

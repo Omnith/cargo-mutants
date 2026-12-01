@@ -4210,7 +4210,7 @@ fn schemata_outcomes_match_classic_in_schemata_tree_with_dropped_mutants_recorde
         assert_eq!(probes[0]["jobs"], 1);
         assert!(probes.iter().any(|p| p["jobs"] == report["test_jobs"]));
     } else {
-        assert!(probes.is_empty());
+        assert_eq!(probes.as_slice(), [] as [serde_json::Value; 0]);
         assert_eq!(report["test_jobs"], 1);
     }
     let embedded_genres = report["embedded_by_genre"]
@@ -4523,7 +4523,7 @@ fn schemata_tests_compile_time_code_classically_in_schemata_compile_time_depende
         assert_eq!(reason, expected, "{name}");
     }
     let tests = schemata_mutant_tests(&report);
-    assert!(!tests.is_empty());
+    assert_ne!(tests, [] as [(String, String, bool); 0]);
     assert!(
         tests.iter().all(|(name, _, _)| name.starts_with("app/")),
         "{tests:?}"
@@ -4614,11 +4614,11 @@ fn schemata_embeds_files_named_in_source_and_retests_their_missed_mutants_in_sch
     let tests = schemata_mutant_tests(&report);
     let (read, unread): (Vec<_>, Vec<_>) =
         tests.iter().partition(|(name, _, _)| in_read_file(name));
-    assert!(!read.is_empty());
+    assert_ne!(read, [] as [&(String, String, bool); 0]);
     for (name, summary, _) in &read {
         assert_eq!(summary, "CaughtMutant", "{name}");
     }
-    assert!(!unread.is_empty());
+    assert_ne!(unread, [] as [&(String, String, bool); 0]);
     for (name, summary, _) in &unread {
         assert_eq!(function(name), "double", "{name}");
         assert_eq!(summary, "MissedMutant", "{name}");
@@ -4662,7 +4662,7 @@ fn schemata_leaves_files_tests_read_out_of_the_schema_when_its_baseline_fails_in
         json!(["cargo-mutants-testdata-schemata-root-golden"])
     );
     let tests = schemata_mutant_tests(&report);
-    assert!(!tests.is_empty());
+    assert_ne!(tests, [] as [(String, String, bool); 0]);
     for (name, _, _) in &tests {
         assert!(name.starts_with("module_golden/src/lib.rs:"), "{name}");
     }
@@ -5334,7 +5334,10 @@ fn schemata_outcomes_match_classic_in_small_well_tested_tree_when_test_runner_hi
     );
     // No test process recorded that it saw the mutant id, so every mutant is tested
     // the classic way.
-    assert!(report["mutant_tests"].as_array().unwrap().is_empty());
+    assert_eq!(
+        report["mutant_tests"].as_array().unwrap().as_slice(),
+        [] as [serde_json::Value; 0]
+    );
     assert_eq!(
         report["fallback_by_reason"],
         serde_json::json!({"markers_not_recorded": report["mutants"]})

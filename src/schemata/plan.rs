@@ -745,7 +745,7 @@ mod test {
         let (fn_value, other): (Vec<_>, Vec<_>) = names
             .iter()
             .partition(|(name, _)| name.contains("replace odds ->"));
-        assert!(!fn_value.is_empty());
+        assert_ne!(fn_value, [] as [&(String, Option<FallbackReason>); 0]);
         assert!(
             fn_value
                 .iter()
@@ -753,7 +753,7 @@ mod test {
             "{fn_value:#?}"
         );
         // Operators inside the body keep their type, so they are still embedded.
-        assert!(!other.is_empty());
+        assert_ne!(other, [] as [&(String, Option<FallbackReason>); 0]);
         assert!(
             other.iter().all(|(_, reason)| reason.is_none()),
             "{other:#?}"

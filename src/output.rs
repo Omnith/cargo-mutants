@@ -975,7 +975,7 @@ src/process.rs:248:5: replace get_command_output -> Result<String> with Ok(Strin
         .iter()
         .flat_map(|code| crate::visit::mutate_source_str(code, &crate::Options::default()).unwrap())
         .collect_vec();
-        assert!(!mutants.is_empty());
+        assert_ne!(mutants, [] as [Mutant; 0]);
         let temp_dir = TempDir::new().unwrap();
         let mut output_dir = OutputDir::new(temp_dir.path().try_into().unwrap()).unwrap();
         let outcomes = mutants

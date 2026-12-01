@@ -1442,6 +1442,6 @@ mod test {
             Blocking waiting for file lock on package cache\n\
             running 3 tests\n";
         assert_eq!(lock_waits(log), ["build directory", "package cache"]);
-        assert!(lock_waits("running 3 tests\n").is_empty());
+        assert_eq!(lock_waits("running 3 tests\n"), [] as [String; 0]);
     }
 }

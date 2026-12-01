@@ -154,7 +154,7 @@ mod test {
 
     #[test]
     fn named_files_ignores_other_literals_and_untokenizable_files() {
-        assert!(
+        assert_eq!(
             named(
                 &[
                     (
@@ -166,8 +166,8 @@ mod test {
                 ],
                 "",
                 &["src/lib.rs"]
-            )
-            .is_empty()
+            ),
+            [] as [String; 0]
         );
     }
 }
