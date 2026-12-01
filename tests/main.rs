@@ -4924,6 +4924,11 @@ fn coverage_scope_json(path: &Path) -> serde_json::Value {
     serde_json::from_str(&read_to_string(path).unwrap()).unwrap()
 }
 
+/// The `schemata.json` of the last run in the copy `tree`.
+fn coverage_scope_report(tree: &Path) -> serde_json::Value {
+    coverage_scope_json(&tree.join("mutants.out/schemata.json"))
+}
+
 /// The names of the tests of a map's selection `index`, in index order.
 fn coverage_scope_test_names(map: &serde_json::Value, index: usize) -> Vec<String> {
     map["selections"][index]["tests"]
@@ -5411,6 +5416,59 @@ fn coverage_scope_run_reports_a_survivor_when_a_test_drops_its_call_and_assertio
     assert_ne!(records, [] as [&serde_json::Value; 0], "{report:#}");
     for record in records {
         assert!(record["selection_reason"]["kind"].is_string(), "{record:#}");
+    }
+}
+
+#[test]
+fn coverage_scope_run_records_why_a_mutant_run_the_classic_way_was_selected_in_coverage_scope_tree()
+{
+    if !llvm_tools_available(
+        "coverage_scope_run_records_why_a_mutant_run_the_classic_way_was_selected_in_coverage_scope_tree",
+    ) {
+        return;
+    }
+    let tmp = copy_of_testdata("coverage_scope");
+    let map = coverage_scope_base_map(tmp.path(), &[]);
+    // `LIMIT`'s mutants, on line 7, each take their own build. Only `zz_limit`'s test
+    // catches them, and it executed `under_limit`, which the diff changes.
+    let diff = coverage_scope_diff(
+        tmp.path(),
+        &[coverage_scope_edit(
+            tmp.path(),
+            "app/src/lib.rs",
+            &[("n < LIMIT", "LIMIT > n")],
+        )],
+    );
+    coverage_scope_run(tmp.path(), &diff, &map).assert().code(0);
+    let report = coverage_scope_report(tmp.path());
+    // `under_limit`'s own mutants are on the changed line, and embedded.
+    assert!(
+        report["mutant_tests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["selection_reason"]["kind"] == "in_diff"),
+        "{report:#}"
+    );
+    let limits = report["fallback_mutants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["name"].as_str().unwrap().starts_with("app/src/lib.rs:7:"))
+        .collect_vec();
+    assert_ne!(limits, [] as [&serde_json::Value; 0], "{report:#}");
+    for mutant in limits {
+        let reason = &mutant["selection_reason"];
+        assert_eq!(reason["kind"], "test", "{mutant:#}");
+        assert_eq!(reason["item"], "app/src/lib.rs: under_limit", "{mutant:#}");
+        assert_eq!(reason["because"], "changed", "{mutant:#}");
+        assert!(
+            reason["test"]
+                .as_str()
+                .unwrap()
+                .contains("nine_is_under_the_limit_and_ten_is_not"),
+            "{mutant:#}"
+        );
     }
 }
 
