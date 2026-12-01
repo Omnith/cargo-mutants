@@ -4167,8 +4167,12 @@ git add testdata/coverage_scope
 git commit -m 'Add --base-coverage, which selects the mutants a diff can affect and records why' -- src/main.rs src/list.rs src/scope/mod.rs src/schemata/mod.rs src/schemata/run.rs src/schemata/coverage/map.rs tests/main.rs testdata/coverage_scope
 ```
 
-- [ ] **Batch F end:** `df -h /System/Volumes/Data`, then the whole suite. Report counts, the
-  `SKIPPED` count, and each RED line.
+- [x] **Batch F end:** `df -h /System/Volumes/Data`, then the whole suite. Report counts, the
+  `SKIPPED` count, and each RED line. Batch F, at `a422396`, with 21 GiB free: 745 passed, 3
+  skipped (`#[ignore]`d), 0 failed, `SKIPPED` 0. That is Batch E's 723 and the batch's 22 new
+  tests: 11 in Task 13, 1 for the foreign re-export glob, 2 in Task 14, and 8 in Task 15 with its
+  added tree test. It ran beside rbp's mutation gate with `--test-threads 2`, because that gate
+  was busy for over 30 minutes.
 
 ---
 
