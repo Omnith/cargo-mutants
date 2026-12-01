@@ -1630,6 +1630,27 @@ mod test {
     }
 
     #[test]
+    fn a_new_item_under_a_glob_that_re_exports_a_foreign_glob_marks_as_a_foreign_glob_does() {
+        let base = indoc! {"
+            pub mod prelude {
+                pub use serde_json::*;
+            }
+            pub mod b {
+                use crate::prelude::*;
+                pub fn g() -> String { to_string(&1).unwrap() }
+                pub fn h() -> u32 { 3 }
+            }
+        "};
+        let head = base.replace(
+            "    use crate::prelude::*;\n",
+            "    use crate::prelude::*;\n    fn to_string(_: &u32) -> Result<String> { Ok(String::new()) }\n",
+        );
+        let resolution = resolved(&[("src/lib.rs", base)], &[("src/lib.rs", &head)]);
+        assert_eq!(resolution.marked(), set(["src/lib.rs: b::g"]));
+        assert_eq!(resolution.why("src/lib.rs: b::g"), ["displaced 3"]);
+    }
+
+    #[test]
     fn a_new_impl_block_displaces_as_a_new_method_in_an_existing_block_does() {
         let base = indoc! {r#"
             pub trait Named {

@@ -56,9 +56,9 @@ impl<'t> Displacement<'t> {
     /// 2. A new inherent fn on `T` named like a method of a workspace trait `T` implements:
     ///    that method's impl for `T`, or the trait's default.
     /// 3. A new item that a glob import would otherwise bring in: the shadowed item. Under a
-    ///    glob from outside the workspace, whose names `syn` cannot list, or for a shadowed
-    ///    item that is not a function, the functions of the module that name the new item's
-    ///    identifier.
+    ///    glob from outside the workspace, whose names `syn` cannot list, or one of a
+    ///    workspace module that re-exports such a glob, or for a shadowed item that is not a
+    ///    function, the functions of the module that name the new item's identifier.
     ///
     /// A derive replaced by a manual impl is the type-name rule's (`typename.rs`).
     ///

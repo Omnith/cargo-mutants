@@ -41,7 +41,8 @@ pub(crate) enum Resolved {
 pub(crate) struct Globbed {
     /// The definitions, by their index in [`Scope::defs`].
     pub defs: BTreeSet<usize>,
-    /// A glob of a path outside the tree may bring the name in.
+    /// A glob of a path outside the tree may bring the name in, directly or through a
+    /// workspace module that globs one in turn.
     pub foreign: bool,
 }
 
@@ -147,7 +148,15 @@ impl<'t> Scope<'t> {
         for binding in globs {
             match self.qualifier(file, &binding.module, &binding.path) {
                 Qualifier::Unknown => globbed.foreign = true,
-                Qualifier::Module(_) | Qualifier::Type => {
+                Qualifier::Module(target) => {
+                    globbed
+                        .defs
+                        .extend(self.through_binding(file, binding, name, 0));
+                    if self.re_exports_foreign(&target, &mut BTreeSet::new()) {
+                        globbed.foreign = true;
+                    }
+                }
+                Qualifier::Type => {
                     globbed
                         .defs
                         .extend(self.through_binding(file, binding, name, 0));
@@ -155,6 +164,36 @@ impl<'t> Scope<'t> {
             }
         }
         globbed
+    }
+
+    /// Whether a glob of `target` brings in names `syn` can't list: `target`, or a module
+    /// it globs in turn, globs a path the tree does not hold, such as
+    /// `pub use serde_json::*`. A chain deeper than [`USE_DEPTH`] counts as one.
+    fn re_exports_foreign(&self, target: &Module, seen: &mut BTreeSet<Module>) -> bool {
+        if seen.len() > USE_DEPTH {
+            return true;
+        }
+        if !seen.insert(target.clone()) {
+            return false;
+        }
+        let globs = self
+            .bindings
+            .get(target)
+            .into_iter()
+            .flatten()
+            .filter(|(_, binding)| binding.name.is_none());
+        for (file, binding) in globs {
+            match self.qualifier(file, &binding.module, &binding.path) {
+                Qualifier::Unknown => return true,
+                Qualifier::Module(next) => {
+                    if self.re_exports_foreign(&next, seen) {
+                        return true;
+                    }
+                }
+                Qualifier::Type => {}
+            }
+        }
+        false
     }
 
     fn resolve_at(&self, file: &Utf8Path, module: &str, path: &[String], depth: usize) -> Resolved {
