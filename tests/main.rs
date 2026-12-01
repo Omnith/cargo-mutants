@@ -5473,6 +5473,49 @@ fn coverage_scope_run_records_why_a_mutant_run_the_classic_way_was_selected_in_c
 }
 
 #[test]
+fn coverage_scope_run_takes_the_concurrent_baseline_verdict_from_the_map_in_coverage_scope_tree() {
+    if !llvm_tools_available(
+        "coverage_scope_run_takes_the_concurrent_baseline_verdict_from_the_map_in_coverage_scope_tree",
+    ) {
+        return;
+    }
+    let tmp = copy_of_testdata("coverage_scope");
+    let map = coverage_scope_base_map(tmp.path(), &["-j2"]);
+    let diff = coverage_scope_diff(
+        tmp.path(),
+        &[coverage_scope_edit(
+            tmp.path(),
+            "app/src/pack.rs",
+            &[("kind(n) + 10", "10 + kind(n)")],
+        )],
+    );
+    let mut base = coverage_scope_json(&map);
+    let map_jobs = base["test_jobs"].clone();
+    assert!(map_jobs.as_u64().unwrap() < 4, "{base:#}");
+    // `-j4` asks for more workers than the verdict was measured at, so the map caps it.
+    for (verdict, jobs) in [(false, json!(1)), (true, map_jobs.clone())] {
+        base["concurrent_baseline_passed"] = json!(verdict);
+        write(&map, base.to_string()).unwrap();
+        coverage_scope_run(tmp.path(), &diff, &map)
+            .arg("-j4")
+            .assert()
+            .code(0);
+        let report = coverage_scope_report(tmp.path());
+        assert_eq!(report["test_jobs"], jobs, "{report:#}");
+        assert_eq!(report["jobs_probe"], json!([]), "{report:#}");
+        assert_eq!(
+            report["scope"]["front_half"]["concurrent_baseline"], "from_map",
+            "{report:#}"
+        );
+    }
+    // With no `-j`, the run takes the map's workers and probes nothing.
+    coverage_scope_run(tmp.path(), &diff, &map).assert().code(0);
+    let report = coverage_scope_report(tmp.path());
+    assert_eq!(report["test_jobs"], map_jobs, "{report:#}");
+    assert_eq!(report["jobs_probe"], json!([]), "{report:#}");
+}
+
+#[test]
 fn test_selection_coverage_outcomes_match_classic_in_test_selection_coverage_tree() {
     if !llvm_tools_available(
         "test_selection_coverage_outcomes_match_classic_in_test_selection_coverage_tree",

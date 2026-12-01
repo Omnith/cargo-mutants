@@ -85,7 +85,7 @@ use crate::package::PackageSelection;
 use crate::path::Utf8PathSlashes;
 use crate::scenario::Scenario;
 use crate::scope::tree::{CrateRoot, Tree};
-use crate::scope::{Reason, ScopeRecord, ScopeReport};
+use crate::scope::{Reason, ScopeRecord, ScopeReport, Source};
 use crate::timeouts::Timeouts;
 use crate::workspace::Workspace;
 use crate::{BaselineStrategy, Result};
@@ -1040,7 +1040,24 @@ pub(crate) fn test_mutants(
     let embedded_selections = &selections[..embedded_selections];
     // A timed run of the tests in as many copies at once as `--jobs` says.
     let mut jobs_run = None;
-    let concurrent_passed = if let Some(jobs) = options.jobs {
+    // A scoped run takes the verdict from its map. The verdict holds only at the number
+    // of copies it was measured at, so that number caps the workers.
+    let map_verdict = scope.and_then(|scope| scope.base.as_ref()).and_then(|map| {
+        map.concurrent_baseline_passed
+            .map(|passed| (passed, map.test_jobs))
+    });
+    if let Some(scope) = report.scope.as_mut() {
+        scope.front_half.concurrent_baseline = Some(if map_verdict.is_some() {
+            Source::FromMap
+        } else {
+            Source::Run
+        });
+    }
+    let concurrent_passed = if let Some((passed, map_jobs)) = map_verdict {
+        let jobs = options.jobs.map_or(map_jobs, |jobs| jobs.min(map_jobs));
+        report.test_jobs = jobs.clamp(1, work.len().max(1));
+        Some(passed)
+    } else if let Some(jobs) = options.jobs {
         report.test_jobs = jobs.clamp(1, work.len().max(1));
         if report.test_jobs > 1 {
             let start = Instant::now();
@@ -1087,6 +1104,7 @@ pub(crate) fn test_mutants(
     debug!(
         test_jobs = report.test_jobs,
         probed = !report.jobs_probe.is_empty(),
+        from_map = map_verdict.is_some(),
         "schemata.jobs.chosen"
     );
 

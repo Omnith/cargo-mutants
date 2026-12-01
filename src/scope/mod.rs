@@ -294,6 +294,9 @@ pub(crate) struct ScopeRecord {
     pub reasons: HashMap<String, Reason>,
     /// Whether method callers were resolved, or `None` when no tree was read.
     pub method_callers: Option<MethodCallers>,
+    /// The map, when its version, arguments, configuration and target match this run's.
+    /// The front half of the run reads it.
+    pub base: Option<CoverageMap>,
 }
 
 /// The record of a scoped run, as `schemata.json` → `scope` holds it.
@@ -308,6 +311,26 @@ pub(crate) struct ScopeReport {
     selected_by_reason: BTreeMap<&'static str, usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     method_callers: Option<MethodCallers>,
+    /// Which front-half steps the map answered, filled in as the run goes.
+    pub front_half: FrontHalf,
+}
+
+/// The front half of a scoped run: what the map answered, and what ran.
+#[derive(Debug, Clone, Default, Serialize)]
+pub(crate) struct FrontHalf {
+    /// Where the verdict on tests run at once came from, step (a).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub concurrent_baseline: Option<Source>,
+}
+
+/// Where a front-half answer came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Source {
+    /// The map held it, so nothing ran.
+    FromMap,
+    /// This run measured it, as an unscoped run does.
+    Run,
 }
 
 impl ScopeRecord {
@@ -343,6 +366,7 @@ impl ScopeRecord {
             full_input: self.full_input.clone(),
             selected_by_reason: self.by_reason(),
             method_callers: self.method_callers.clone(),
+            front_half: FrontHalf::default(),
         }
     }
 }
@@ -416,6 +440,7 @@ pub(crate) fn scope_mutants(
         full_input: None,
         reasons: HashMap::new(),
         method_callers: None,
+        base: None,
     };
     let mut marks = 0;
     let map = match read {
@@ -434,7 +459,7 @@ pub(crate) fn scope_mutants(
         Err(input) => Selection::Full(input),
         Ok(map) => {
             let workspace_packages = WorkspacePackages::read(workspace.metadata());
-            match Trees::read(&workspace_packages, &map, &changes, root) {
+            let selection = match Trees::read(&workspace_packages, &map, &changes, root) {
                 Err(err) => return Err(ScopeError::Read(err)),
                 Ok(Err(input)) => Selection::Full(input),
                 Ok(Ok(trees)) => {
@@ -457,7 +482,9 @@ pub(crate) fn scope_mutants(
                         &workspace_packages.packages(&options.packages),
                     )
                 }
-            }
+            };
+            record.base = Some(map);
+            selection
         }
     };
     let selected = match selection {

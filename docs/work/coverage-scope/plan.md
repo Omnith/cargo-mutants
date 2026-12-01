@@ -4180,7 +4180,7 @@ git commit -m 'Add --base-coverage, which selects the mutants a diff can affect 
 
 **Files:** modify `src/schemata/mod.rs`, `tests/main.rs`.
 
-- [ ] **Step 1: write the failing test.**
+- [x] **Step 1: write the failing test.**
 
 ```rust
 /// The `schemata.json` of the last run in the copy `tree`.
@@ -4229,18 +4229,30 @@ fn coverage_scope_run_takes_the_concurrent_baseline_verdict_from_the_map_in_cove
 }
 ```
 
-- [ ] **Step 2: watch it fail.** Filter `test(/^coverage_scope_run_takes/)`. Expected: it fails
+- [x] **Step 2: watch it fail.** Filter `test(/^coverage_scope_run_takes/)`. Expected: it fails
   on `test_jobs` or `jobs_probe`. Count: 1. The env-cleared test moved to Task 17: the classic
-  path it relies on proves its killers with Task 17's lazy baseline.
+  path it relies on proves its killers with Task 17's lazy baseline. Batch G: the filter matched
+  1. It failed at `main.rs:5500` on `test_jobs`, `left: 4`, `right: 1`.
 
-- [ ] **Step 3: implement.** In `schemata::test_mutants`, with a `ScopeRecord` and a map whose
+- [x] **Step 3: implement.** In `schemata::test_mutants`, with a `ScopeRecord` and a map whose
   `concurrent_baseline_passed` is not `null`: skip `concurrent_baseline` and `probe_jobs`
   (`:1024-1056`). `test_jobs` is `--jobs` clamped as today and capped at the map's `test_jobs`,
   or the map's `test_jobs` without `--jobs`, and 1 when the map's verdict is false. The verdict
   holds only at the concurrency it was measured at. `scope.front_half.concurrent_baseline` is
   `from_map` or `run`. Outside a scoped run nothing changes. The env-cleared list is Task 17's.
 
-- [ ] **Step 4: watch it pass. Step 5: commit.**
+**Departures, Batch G, Task 16.**
+
+| Departure | Why |
+|---|---|
+| `coverage_scope_report` landed in the carried commit before Task 16, with the carried test that reads it | the carried test needs it |
+| `ScopeRecord` gains `base: Option<CoverageMap>`: the map, kept only when `map_differs` finds nothing. A run whose map differs in version, arguments, configuration or target takes nothing from it. A full selection from a tree input, such as `unheld_line`, still takes the front half from its map | the map's verdict and timings hold only for the same run shape and target |
+| `scope.front_half` is `FrontHalf`, filled in by `test_mutants`. `concurrent_baseline` is a `Source`, `from_map` or `run` | `ScopeReport` is built before the run starts |
+| The workers are also clamped to the number of embedded mutants, as `--jobs` is today | the plan names the cap at the map's workers only |
+| `schemata.jobs.chosen` gains `from_map` | so the debug log says where the workers came from |
+
+- [x] **Step 4: watch it pass. Step 5: commit.** Batch G: 1 passed. The `coverage_scope_`,
+  `base_coverage_` and `scope::` filter: 68 passed, 0 `SKIPPED`.
 
 ```
 cargo fmt --all && cargo clippy --all-targets --all-features -- -D warnings
