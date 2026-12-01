@@ -8,7 +8,9 @@
 //!
 //! See `docs/work/coverage-scope/design.md`.
 
+pub(crate) mod callers;
 pub(crate) mod diff;
+pub(crate) mod foreign;
 pub(crate) mod lines;
 pub(crate) mod paths;
 pub(crate) mod resolve;
@@ -17,7 +19,7 @@ mod test_util;
 pub(crate) mod tree;
 pub(crate) mod typename;
 
-use std::collections::BTreeSet;
+pub(crate) use foreign::ForeignNames;
 
 use camino::Utf8PathBuf;
 
@@ -106,31 +108,3 @@ pub(crate) const PROBED: Probed = Probed {
     macro_at_invocation: false,
     macro_at_definition: true,
 };
-
-/// Method names that code outside the workspace also defines, so a call by that name
-/// may reach that code rather than the workspace's.
-///
-/// Read from a word-bounded `fn <name>` in any dependency's source, or in the standard
-/// library's source under `<sysroot>/lib/rustlib/src/rust/library`, which `rust-src`
-/// installs. Without that directory every name is ambiguous (design, Part 1, probe (c)).
-///
-/// The caller rule reads it. Until that rule is built, this holds the names it is given.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ForeignNames {
-    /// The names, or `None` when no source was read and every name is ambiguous.
-    names: Option<BTreeSet<String>>,
-}
-
-impl ForeignNames {
-    /// Foreign names already known, for tests and for a caller that has read them.
-    pub(crate) fn from_names<const N: usize>(names: [&str; N]) -> ForeignNames {
-        ForeignNames {
-            names: Some(names.into_iter().map(str::to_owned).collect()),
-        }
-    }
-
-    /// No source was read, so every method name is ambiguous.
-    pub(crate) fn unknown() -> ForeignNames {
-        ForeignNames { names: None }
-    }
-}

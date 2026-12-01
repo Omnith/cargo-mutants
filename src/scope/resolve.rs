@@ -5,6 +5,7 @@ use std::mem::discriminant;
 
 use camino::{Utf8Path, Utf8PathBuf};
 
+use super::callers;
 use super::diff::{Changes, FileChange};
 use super::tree::{Item, ItemKind, MacroItem, Refers, Tree};
 use super::typename::{self, TypeKey};
@@ -93,7 +94,6 @@ pub(crate) fn resolve(
         base,
         head,
         changes,
-        foreign,
         probed,
         marks: BTreeSet::new(),
         resolved: BTreeSet::new(),
@@ -105,6 +105,17 @@ pub(crate) fn resolve(
         }
     }
     resolver.derived();
+    let changed_functions = resolver
+        .marks
+        .iter()
+        .filter_map(|(target, why)| match (target, why) {
+            (Target::Function { file, path }, Why::Changed) => Some((file.clone(), path.clone())),
+            _ => None,
+        })
+        .collect();
+    resolver
+        .marks
+        .extend(callers::callers(base, &changed_functions, foreign));
     Resolution::Marked(
         resolver
             .marks
@@ -126,8 +137,6 @@ struct Resolver<'a> {
     base: &'a Tree,
     head: &'a Tree,
     changes: &'a Changes,
-    /// Read by the caller rule.
-    foreign: &'a ForeignNames,
     /// Read by the macro rules.
     probed: &'a Probed,
     marks: BTreeSet<(Target, Why)>,
@@ -755,7 +764,7 @@ mod test {
     use indoc::indoc;
 
     use super::*;
-    use crate::scope::test_util::{resolved, resolved_probed, set, tree, unified};
+    use crate::scope::test_util::{resolved, resolved_probed, resolved_with, set, tree, unified};
 
     #[test]
     fn a_changed_function_body_marks_that_function_only() {
@@ -1389,5 +1398,80 @@ mod test {
             ])
         );
         assert_eq!(resolution.why("src/user.rs: shut"), ["derived Kind"]);
+    }
+
+    const METER: &str = indoc! {"
+        pub fn rate(n: u32) -> u32 { n * 2 }
+        pub fn total(n: u32) -> u32 { rate(n) + 1 }
+        pub fn via_path(n: u32) -> u32 { crate::rate(n) }
+        pub fn elsewhere() -> u32 { other_crate::rate(1) }
+        pub struct Meter { n: u32 }
+        impl Meter {
+            pub fn reading(&self) -> u32 { self.n }
+            pub fn len(&self) -> usize { 1 }
+        }
+        pub fn show(m: &Meter) -> u32 { m.reading() }
+        pub fn size(m: &Meter, v: &[u8]) -> usize { m.len() + v.len() }
+    "};
+
+    fn meter_change(from: &str, to: &str, foreign: &ForeignNames) -> Resolution {
+        let head = METER.replacen(from, to, 1);
+        assert_ne!(head, METER, "{from:?} is in METER");
+        resolved_with(&[("src/lib.rs", METER)], &[("src/lib.rs", &head)], foreign)
+    }
+
+    #[test]
+    fn a_caller_by_a_resolved_path_or_a_unique_method_name_is_marked() {
+        let foreign = ForeignNames::from_names(["len"]);
+        let rate = meter_change("{ n * 2 }", "{ n * 3 }", &foreign);
+        assert_eq!(
+            rate.marked(),
+            set([
+                "src/lib.rs: rate",
+                "src/lib.rs: total",
+                "src/lib.rs: via_path"
+            ])
+        );
+        assert_eq!(rate.why("src/lib.rs: total"), ["calls src/lib.rs: rate"]);
+        let reading = meter_change("{ self.n }", "{ self.n + 0 }", &foreign);
+        assert_eq!(
+            reading.marked(),
+            set(["src/lib.rs: Meter::reading", "src/lib.rs: show"])
+        );
+    }
+
+    #[test]
+    fn a_method_name_std_or_a_dependency_also_has_marks_no_caller() {
+        let len = meter_change("{ 1 }", "{ 2 }", &ForeignNames::from_names(["len"]));
+        assert_eq!(len.marked(), set(["src/lib.rs: Meter::len"]));
+        let unknown = meter_change("{ self.n }", "{ self.n + 0 }", &ForeignNames::unknown());
+        assert_eq!(unknown.marked(), set(["src/lib.rs: Meter::reading"]));
+    }
+
+    #[test]
+    fn a_caller_by_self_or_a_type_s_path_is_marked_and_an_unqualified_name_is_not() {
+        let base = indoc! {"
+            pub struct Gauge;
+            impl Gauge {
+                pub fn level() -> u32 { 1 }
+                pub fn twice() -> u32 { Self::level() * 2 }
+            }
+            pub fn read() -> u32 { Gauge::level() }
+            pub fn other() -> u32 { level() }
+        "};
+        let head = base.replace("{ 1 }", "{ 2 }");
+        let resolution = resolved(&[("src/lib.rs", base)], &[("src/lib.rs", &head)]);
+        assert_eq!(
+            resolution.marked(),
+            set([
+                "src/lib.rs: Gauge::level",
+                "src/lib.rs: Gauge::twice",
+                "src/lib.rs: read"
+            ])
+        );
+        assert_eq!(
+            resolution.why("src/lib.rs: Gauge::twice"),
+            ["calls src/lib.rs: Gauge::level"]
+        );
     }
 }

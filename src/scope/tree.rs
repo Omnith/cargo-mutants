@@ -111,6 +111,12 @@ pub(crate) enum ItemKind {
         paths: BTreeSet<Vec<String>>,
         /// The path of the self type of the `impl` it is in.
         self_type: Option<Vec<String>>,
+        /// The paths its body calls, macro bodies included, as `rate(…)` or
+        /// `crate::rate(…)` call them.
+        calls: BTreeSet<Vec<String>>,
+        /// The method names its body calls, macro bodies included, as `m.reading(…)`
+        /// calls `reading`.
+        methods: BTreeSet<String>,
         /// It is test code: a test, a function under `#[cfg(test)]`, or one in a `tests`
         /// directory.
         test: bool,
@@ -213,6 +219,45 @@ pub(crate) enum Refers {
 }
 
 impl Item {
+    /// For a function in an `impl`, the last segment of the impl's self type and of its
+    /// trait, read from the function's path.
+    pub(crate) fn impl_of(&self) -> Option<(&str, Option<&str>)> {
+        let ItemKind::Function {
+            self_type: Some(_), ..
+        } = &self.kind
+        else {
+            return None;
+        };
+        let (parent, _) = self.path.rsplit_once("::")?;
+        let segment = parent.rsplit("::").next()?;
+        Some(
+            match segment
+                .strip_prefix('<')
+                .and_then(|s| s.strip_suffix('>'))
+                .and_then(|s| s.split_once(" as "))
+            {
+                Some((self_type, trait_name)) => (self_type, Some(trait_name)),
+                None => (segment, None),
+            },
+        )
+    }
+
+    /// Whether the item is a function at its module's level: not in an `impl` or a
+    /// trait, and not nested in another function.
+    pub(crate) fn is_free_function(&self) -> bool {
+        let ItemKind::Function { name, .. } = &self.kind else {
+            return false;
+        };
+        if self.module.is_empty() {
+            self.path == *name
+        } else {
+            self.path
+                .strip_prefix(self.module.as_str())
+                .and_then(|rest| rest.strip_prefix("::"))
+                == Some(name.as_str())
+        }
+    }
+
     /// Whether the item holds `line`: a module, `impl`, trait or `extern` block holds
     /// none of the lines between its braces.
     fn holds(&self, line: usize) -> bool {
@@ -550,6 +595,7 @@ impl<'a> Indexer<'a> {
             });
         let mut deserialize = FieldDeserialize(false);
         deserialize.visit_block(body);
+        let (calls, methods) = calls(body.to_token_stream());
         self.namespace.push(name.clone());
         let path = self.namespace.join("::");
         let crate_path = self.reach.module.as_ref().map(|module| {
@@ -571,6 +617,8 @@ impl<'a> Indexer<'a> {
                 idents: idents(node.to_token_stream()),
                 paths: paths(node.to_token_stream()),
                 self_type,
+                calls,
+                methods,
                 test,
                 field_deserialize: deserialize.0,
             },
@@ -1180,6 +1228,80 @@ fn paths(tokens: TokenStream) -> BTreeSet<Vec<String>> {
         }
     }
     found
+}
+
+/// The paths `tokens` call and the method names they call, in groups too, so macro
+/// bodies count. A call is a path, perhaps with a turbofish, followed by parentheses. A
+/// method call is the same after a `.`, with one segment.
+fn calls(tokens: TokenStream) -> (BTreeSet<Vec<String>>, BTreeSet<String>) {
+    let mut calls = BTreeSet::new();
+    let mut methods = BTreeSet::new();
+    let mut streams = vec![tokens];
+    while let Some(stream) = streams.pop() {
+        let mut path: Vec<String> = Vec::new();
+        let mut colons = 0;
+        // The path follows a `.`, so it is a method or a field.
+        let mut after_dot = false;
+        let mut dot = false;
+        // How deep in a turbofish's `<…>` the scan is.
+        let mut generics = 0_usize;
+        let mut arrow = false;
+        for tree in stream {
+            if generics > 0 {
+                match &tree {
+                    TokenTree::Punct(punct) if punct.as_char() == '<' => generics += 1,
+                    TokenTree::Punct(punct) if punct.as_char() == '>' && !arrow => generics -= 1,
+                    TokenTree::Group(group) => streams.push(group.stream()),
+                    _ => {}
+                }
+                arrow = matches!(&tree, TokenTree::Punct(p) if p.as_char() == '-');
+                continue;
+            }
+            match tree {
+                TokenTree::Ident(ident) => {
+                    if colons == 2 && !path.is_empty() {
+                        path.push(ident.to_string());
+                    } else {
+                        path = vec![ident.to_string()];
+                        after_dot = dot;
+                    }
+                    colons = 0;
+                    dot = false;
+                    continue;
+                }
+                TokenTree::Punct(punct) if punct.as_char() == ':' && colons < 2 => {
+                    colons += 1;
+                    continue;
+                }
+                TokenTree::Punct(punct)
+                    if punct.as_char() == '<' && colons == 2 && !path.is_empty() =>
+                {
+                    generics = 1;
+                    colons = 0;
+                    continue;
+                }
+                TokenTree::Group(group) => {
+                    if group.delimiter() == Delimiter::Parenthesis
+                        && colons == 0
+                        && !path.is_empty()
+                    {
+                        if !after_dot {
+                            calls.insert(path.clone());
+                        } else if let [method] = path.as_slice() {
+                            methods.insert(method.clone());
+                        }
+                    }
+                    streams.push(group.stream());
+                    dot = false;
+                }
+                TokenTree::Punct(punct) => dot = punct.as_char() == '.',
+                TokenTree::Literal(_) => dot = false,
+            }
+            path.clear();
+            colons = 0;
+        }
+    }
+    (calls, methods)
 }
 
 /// The paths the types of `fields` hold.

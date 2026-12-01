@@ -2570,7 +2570,7 @@ git commit -m 'Resolve a change to a derived type to the functions that name it 
 
 **Files:** create `src/scope/callers.rs`, `src/scope/foreign.rs`. Modify `src/scope/resolve.rs`.
 
-- [ ] **Step 1: write the interface** in `foreign.rs`:
+- [x] **Step 1: write the interface** in `foreign.rs`:
 
 ```rust
 /// Method names that code outside the workspace also defines, so a call by that name
@@ -2597,7 +2597,7 @@ once and keeps every word-bounded `fn <name>`, in a `OnceLock<HashSet<String>>`,
 `Send + Sync`. `is_ambiguous(&self, name: &str) -> bool`. `method_callers(&self) ->
 MethodCallers`. `from_names` and `unknown` for tests and for a caller that already knows.
 
-- [ ] **Step 2: write the failing tests.** In `foreign.rs`:
+- [x] **Step 2: write the failing tests.** In `foreign.rs`:
 
 ```rust
 /// Write a sysroot under `dir` whose `rust-src` library defines `len`, `write` and `push`,
@@ -2712,10 +2712,10 @@ fn a_method_name_std_or_a_dependency_also_has_marks_no_caller() {
 }
 ```
 
-- [ ] **Step 3: watch them fail.** Filters `test(/scope::foreign::/)`, expected 2, and
+- [x] **Step 3: watch them fail.** Filters `test(/scope::foreign::/)`, expected 2, and
   `test(/scope::resolve::a_(caller|method)/)`, expected 2.
 
-- [ ] **Step 4: implement** in `callers.rs`, called by `resolve` once the changed functions are
+- [x] **Step 4: implement** in `callers.rs`, called by `resolve` once the changed functions are
   known. One level only: each function marked `Changed` marks its callers, why
   `Calls(<file>: <path>)`. Doc comment, verbatim:
 
@@ -2737,7 +2737,30 @@ sysroot comes from `rustc --print sysroot`. Task 15 wires them. When the library
 absent, the run reports once, at info, that method callers are not resolved, and why.
 `scope.method_callers` records `MethodCallers`.
 
-- [ ] **Step 5: watch them pass. Step 6: commit.**
+**Departures, Batch E, Task 11.** RED, with `foreign.rs`'s interface stubbed and no caller rule:
+
+| Test | RED |
+|---|---|
+| `with_rust_src_the_standard_library_s_method_names_are_ambiguous_and_others_are_not` | `foreign.rs:112`, `len` not ambiguous |
+| `without_rust_src_every_method_name_is_ambiguous_and_the_record_says_where_it_looked` | `foreign.rs:131`, `assertion failed: foreign.is_ambiguous("reading")` |
+| `a_caller_by_a_resolved_path_or_a_unique_method_name_is_marked` | `resolve.rs:1418`, `left: {"src/lib.rs: rate"}` |
+| `a_method_name_std_or_a_dependency_also_has_marks_no_caller` | passed at RED, because nothing marked a caller. After GREEN, a probe that dropped the `ForeignNames` check failed it at `resolve.rs:1442`, `left: {"src/lib.rs: Meter::len", "src/lib.rs: size"}`. Reversed by an edit |
+| `a_caller_by_self_or_a_type_s_path_is_marked_and_an_unqualified_name_is_not`, added | written after `callers.rs`. A probe that made the type lookup return nothing failed it at `resolve.rs:1460`, `left: {"src/lib.rs: Gauge::level"}`. Reversed by an edit |
+
+| Departure | Why |
+|---|---|
+| Step 3's filter `test(/scope::resolve::a_(caller\|method)/)` matches nothing. The tests are under `scope::resolve::test::`. The filter used is `test(/scope::resolve::test::a_(caller\|method)/)`: 3, with the added test | a filter that matches nothing passes |
+| An added test, `a_caller_by_self_or_a_type_s_path_is_marked_and_an_unqualified_name_is_not` | the doc comment promises `Self` and a type's impls. No plan test reached that code |
+| `ForeignNames` moves from `mod.rs`, where Batch C put a stub, to `foreign.rs`. `scope` re-exports it. It derives `Debug` only | its `OnceLock` cache. No caller compared or cloned it |
+| `tree.rs` changes, and the commit includes it. `ItemKind::Function` gains `calls`, the paths its body calls, and `methods`, the method names its body calls, macro bodies included. `Item` gains `impl_of` and `is_free_function` | a call must be told from a mention, and `syn` keeps no tokens after the index. The body alone is read, so a signature is not a call |
+| A method name resolves when it is defined once among the functions of every parsed package, not of one package | the same in one package. Across packages it refuses where another package defines the name too. An unresolved call marks nothing, which the design accepts |
+| A path call that `paths.rs` does not resolve to a free function is read as `Type::name` or `Self::name`. Impl functions whose self type's last segment is the qualifier's last segment are the candidates. One candidate resolves. Two or more mark nothing | "a type's impls" in the doc comment. Free functions alone are `paths.rs` definitions, so an unqualified call never resolves to an associated function |
+| Under the caller rule, `Resolved::Ambiguous` marks nothing. The type-name rule still takes every definition. `METER`'s `elsewhere` is the guard: `other_crate::rate` is ambiguous with one definition, `rate`, and is not marked | design L-3 |
+| `ForeignNames::scan` logs at info, once, when it finds no library: `Method callers are not resolved: <reason>`. The reason names the library directory and `rust-src`. With no sysroot, it says the library was not looked for. `unknown()` says no names were read | `scan` runs once per run. Task 15 records `MethodCallers` in `scope.method_callers` |
+| `paths.rs` is unchanged by Task 11, and the commit leaves it out | `Scope` resolves free functions as it is |
+
+- [x] **Step 5: watch them pass. Step 6: commit.** Batch E: the `scope::` filter and the coverage
+  map's tests, 40 passed.
 
 ```
 cargo fmt --all && cargo clippy --all-targets --all-features -- -D warnings
