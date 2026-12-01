@@ -986,6 +986,15 @@ gate times, run in its item against the pinned rev.
    inference shapes stay unmarked. **This question recommended measuring the wholesale rule
    before deciding.** It was measured: 0 residual tests, at +26% worker seconds.
 
+7. **The sandbox check when the narrowed baseline runs no test.** A process that runs the schema's
+   code with the mutant id records it. With none, every mutant falls back as
+   `markers_not_recorded`. A narrowed baseline with no plan test runs no process, so a scoped run
+   skips the check then (plan Task 17). The map's run made the check with the same arguments on
+   the same target, but the map does not record its verdict. A tree whose map run fell back
+   every mutant for this reason would then run its scoped mutants embedded, and report them
+   missed. **Recommendation:** record `baseline_processes > 0` in the map, as
+   `markers_recorded`, and fall back in a scoped run when it is false. It bumps the map version.
+
 ## Dependencies
 
 None in this repository. `jast-platform`'s `mutation-gate-scope` waits on this item's merge for

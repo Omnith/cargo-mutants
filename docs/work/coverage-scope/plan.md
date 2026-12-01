@@ -4536,8 +4536,13 @@ cargo fmt --all && cargo clippy --all-targets --all-features -- -D warnings
 git commit -m 'Collect coverage only for changed, new and marked tests in a scoped run' -- src/schemata/coverage/collect.rs src/schemata/mod.rs tests/main.rs
 ```
 
-- [ ] **Batch G end:** `df -h /System/Volumes/Data`, then the whole suite. Report counts, the
-  `SKIPPED` count, and each RED line.
+- [x] **Batch G end:** `df -h /System/Volumes/Data`, then the whole suite. Report counts, the
+  `SKIPPED` count, and each RED line. Batch G, at `Collect coverage only for changed, new and
+  marked tests in a scoped run`, with 16 GiB free: 752 passed, 3 skipped (`#[ignore]`d), 0
+  failed, `SKIPPED` 0. That is Batch F's 745 and the batch's 7 new tests: 1 carried from Batch F,
+  1 in Task 16, 4 in Task 17 with its added test, and 1 in Task 18. It ran beside rbp's mutation
+  gate with `--test-threads 2`, because that gate was busy for over 30 minutes, in 571 s of
+  wall time at a load average near 20. The time is a measurement under load, not a speed figure.
 
 ---
 
