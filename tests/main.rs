@@ -5148,6 +5148,36 @@ fn coverage_scope_map_adds_a_confirm_path_killer_to_the_plan_in_test_selection_c
 }
 
 #[test]
+fn coverage_scope_map_names_no_files_when_a_reached_file_does_not_parse_in_test_selection_coverage_tree()
+ {
+    if !llvm_tools_available(
+        "coverage_scope_map_names_no_files_when_a_reached_file_does_not_parse_in_test_selection_coverage_tree",
+    ) {
+        return;
+    }
+    let tmp = copy_of_testdata("test_selection_coverage");
+    // The mutation visitor skips a `cfg(test)` module and `rustc` never loads a module
+    // whose `cfg` is false, so the run builds and tests. The map's tree ignores `cfg`, so
+    // it reaches the file, which `syn` can't parse.
+    let lib = tmp.path().join("src/lib.rs");
+    let text = read_to_string(&lib).unwrap();
+    write(
+        &lib,
+        format!("{text}\n#[cfg(test)]\n#[cfg(any())]\nmod broken;\n"),
+    )
+    .unwrap();
+    write(tmp.path().join("src/broken.rs"), "fn {\n").unwrap();
+    let map = coverage_scope_json(&coverage_scope_base_map(tmp.path(), &[]));
+    // A reader then finds every changed line new since the map, and runs every mutant.
+    assert_eq!(map["files"], json!({}), "{map:#}");
+    let functions = map["selections"][0]["functions"].as_array().unwrap();
+    assert_ne!(functions, &Vec::<serde_json::Value>::new(), "{map:#}");
+    for function in functions {
+        assert_eq!(function["path"], serde_json::Value::Null, "{function:#}");
+    }
+}
+
+#[test]
 fn test_selection_coverage_outcomes_match_classic_in_test_selection_coverage_tree() {
     if !llvm_tools_available(
         "test_selection_coverage_outcomes_match_classic_in_test_selection_coverage_tree",

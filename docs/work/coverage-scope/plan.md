@@ -3302,7 +3302,17 @@ fn a_new_impl_for_a_type_the_base_has_selects_the_mutants_no_test_reached() {
 }
 ```
 
-- [ ] **Step 3: watch them fail.** Filter `test(/scope::select::/)`. Expected count: 9.
+**Added by Batch C: one more test, a selection against a map with no files.** A tree that `syn`
+cannot parse writes a map with no files and a `null` path on every function.
+`coverage_scope_map_names_no_files_when_a_reached_file_does_not_parse_in_test_selection_coverage_tree`
+guards the writer. Nothing guards the reader yet. Write a test here that selects against a map
+whose `files` is empty, with a diff that changes one line of one function. Assert that every
+candidate is selected, and none has `None` as its rendered reason. Design Part 2, Lines since the
+map, gives the reason: a base file the map does not name is changed on every line. This is the
+fail-closed path. A reader that skipped such a file would select nothing.
+
+- [ ] **Step 3: watch them fail.** Filter `test(/scope::select::/)`. Expected count: 9, and 10
+  with Batch C's added test.
 
 - [ ] **Step 4: implement** `select`. Doc comment, verbatim:
 
