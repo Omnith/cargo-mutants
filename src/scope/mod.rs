@@ -38,6 +38,16 @@ pub(crate) enum FullInput {
         file: String,
         base_path: Utf8PathBuf,
     },
+    /// A new `impl Drop` for a type the base has, which changes what every value of the
+    /// type does when it goes out of scope, wherever that is.
+    NewDropImpl {
+        file: String,
+        line: usize,
+        item: String,
+    },
+    /// A changed item-position macro invocation, or one a changed `macro_rules!` reaches,
+    /// whose generated code [`PROBED`] cannot place.
+    ItemMacro { file: String, line: usize },
 }
 
 impl FullInput {
@@ -49,6 +59,8 @@ impl FullInput {
             FullInput::CfgChanged { .. } => "cfg_changed",
             FullInput::UnheldLine { .. } => "unheld_line",
             FullInput::RenamedFile { .. } => "renamed_file",
+            FullInput::NewDropImpl { .. } => "new_drop_impl",
+            FullInput::ItemMacro { .. } => "item_macro",
         }
     }
 }
@@ -62,6 +74,15 @@ pub(crate) struct Probed {
     /// It lies inside the `macro_rules!` definition.
     pub macro_at_definition: bool,
 }
+
+/// Where coverage lands for the code a `macro_rules!` invocation generates, measured in
+/// `docs/work/coverage-scope/design.md`, Measured 16: an item-position invocation's
+/// functions have their regions in the definition, none at the invocation. Run that probe
+/// again before changing this.
+pub(crate) const PROBED: Probed = Probed {
+    macro_at_invocation: false,
+    macro_at_definition: true,
+};
 
 /// Method names that code outside the workspace also defines, so a call by that name
 /// may reach that code rather than the workspace's.

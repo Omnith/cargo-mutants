@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::RangeInclusive;
 
 use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
-use proc_macro2::{TokenStream, TokenTree};
+use proc_macro2::{Spacing, TokenStream, TokenTree};
 use quote::ToTokens;
 use syn::spanned::Spanned;
 use syn::token::Brace;
@@ -75,8 +75,9 @@ pub(crate) struct FnItem {
 /// there is the function's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Item {
-    /// Its path within its file. A function's is its [`FnItem`] path, and a named item's
-    /// is its namespace and its name. Another item's is the namespace it is in.
+    /// Its path within its file. A function's is its [`FnItem`] path, a named item's is
+    /// its namespace and its name, and an `impl`'s is the namespace its functions are in,
+    /// such as `<Guard as Drop>`. Another item's is the namespace it is in.
     pub path: String,
     /// The inline module of its file whose functions a change to a module-level item
     /// marks, such as `a::b`, or empty for the file's top level. A module's own header
@@ -94,7 +95,7 @@ pub(crate) struct Item {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ItemKind {
     /// A function with a body, and the identifiers its tokens hold, macro bodies
-    /// included.
+    /// included. Each macro it invokes is also there as `<name>!`.
     Function {
         name: String,
         const_fn: bool,
@@ -106,13 +107,28 @@ pub(crate) enum ItemKind {
     Named { name: String, refers: Refers },
     /// A `use`, with each `name as rename` it holds.
     Use { renames: Vec<(String, String)> },
-    /// Another module-level item, by its kind: an inner `attribute`, an `impl` or `mod`
-    /// header, an `extern crate`, an `extern` block header or an unnamed `const _`.
+    /// Another module-level item, by its kind: an inner `attribute`, a `mod` header, an
+    /// `extern crate`, an `extern` block header or an unnamed `const _`.
     Module(&'static str),
-    /// An item-position macro invocation, `macro_rules!` included.
-    Macro,
+    /// An `impl` block's header and braces, by the last segment of its self type and of
+    /// its trait.
+    Impl {
+        self_type: String,
+        trait_name: Option<String>,
+    },
+    /// An item-position macro invocation, or a `macro_rules!` definition.
+    Macro(MacroItem),
     /// Tokens `syn` keeps without parsing them.
     Verbatim,
+}
+
+/// An item-position macro, by the last segment of its path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MacroItem {
+    /// The macro's name: the one an invocation calls, or the one a `macro_rules!` defines.
+    pub name: String,
+    /// It is a `macro_rules!` definition, not an invocation.
+    pub definition: bool,
 }
 
 /// What a named item's own tokens name, so that a name derives from the names in them.
@@ -700,24 +716,27 @@ impl<'ast> Visit<'ast> for Indexer<'_> {
     }
 
     fn visit_item_impl(&mut self, node: &'ast ItemImpl) {
+        let self_type = type_name(&node.self_ty);
+        let trait_name = node.trait_.as_ref().map(|(_, trait_path, _)| {
+            trait_path.segments.last().map_or_else(
+                || trait_path.to_token_stream().to_string(),
+                |s| s.ident.to_string(),
+            )
+        });
+        let segment = match &trait_name {
+            Some(trait_name) => format!("<{self_type} as {trait_name}>"),
+            None => self_type.clone(),
+        };
         self.record(
-            None,
+            Some(&segment),
             &node.attrs,
             node.span(),
             Some(&node.brace_token),
-            ItemKind::Module("impl"),
+            ItemKind::Impl {
+                self_type,
+                trait_name,
+            },
         );
-        let self_type = type_name(&node.self_ty);
-        let segment = match &node.trait_ {
-            Some((_, trait_path, _)) => {
-                let trait_name = trait_path.segments.last().map_or_else(
-                    || trait_path.to_token_stream().to_string(),
-                    |s| s.ident.to_string(),
-                );
-                format!("<{self_type} as {trait_name}>")
-            }
-            None => self_type,
-        };
         self.within(segment, |this| {
             this.inner_attributes(&node.attrs);
             syn::visit::visit_item_impl(this, node);
@@ -812,7 +831,19 @@ impl<'ast> Visit<'ast> for Indexer<'_> {
     }
 
     fn visit_item_macro(&mut self, node: &'ast ItemMacro) {
-        self.record(None, &node.attrs, node.span(), None, ItemKind::Macro);
+        let name = match &node.ident {
+            Some(ident) if node.mac.path.is_ident("macro_rules") => Some((ident.to_string(), true)),
+            _ => node
+                .mac
+                .path
+                .segments
+                .last()
+                .map(|segment| (segment.ident.to_string(), false)),
+        };
+        if let Some((name, definition)) = name {
+            let kind = ItemKind::Macro(MacroItem { name, definition });
+            self.record(None, &node.attrs, node.span(), None, kind);
+        }
         // `include!` reads its file relative to the file it is written in, and the
         // file's items join the module the invocation is in.
         if node.mac.path.is_ident("include")
@@ -845,19 +876,33 @@ fn first_line(attrs: &[Attribute], span: proc_macro2::Span) -> usize {
         .expect("the chain holds the item's own line")
 }
 
-/// Every identifier in `tokens`, in groups too, so macro bodies count.
+/// Every identifier in `tokens`, in groups too, so macro bodies count, and each macro an
+/// identifier followed by a lone `!` invokes, as `<name>!`.
 fn idents(tokens: TokenStream) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
     let mut streams = vec![tokens];
     while let Some(stream) = streams.pop() {
+        let mut last_ident = None;
         for tree in stream {
             match tree {
                 TokenTree::Ident(ident) => {
-                    found.insert(ident.to_string());
+                    let ident = ident.to_string();
+                    found.insert(ident.clone());
+                    last_ident = Some(ident);
+                    continue;
+                }
+                // `x != y` joins its `!` to the `=`; an invocation's `!` stands alone.
+                TokenTree::Punct(punct)
+                    if punct.as_char() == '!' && punct.spacing() == Spacing::Alone =>
+                {
+                    if let Some(name) = last_ident.take() {
+                        found.insert(format!("{name}!"));
+                    }
                 }
                 TokenTree::Group(group) => streams.push(group.stream()),
                 TokenTree::Punct(_) | TokenTree::Literal(_) => {}
             }
+            last_ident = None;
         }
     }
     found

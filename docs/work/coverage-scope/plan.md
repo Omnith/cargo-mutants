@@ -1999,7 +1999,7 @@ git commit -m 'Resolve changed lines to the functions whose tests they mark' -- 
 
 The tests pass `Probed` values, so they cover every branch. Production code reads only `PROBED`.
 
-- [ ] **Step 1: write `PROBED`** in `src/scope/mod.rs`, verbatim:
+- [x] **Step 1: write `PROBED`** in `src/scope/mod.rs`, verbatim:
 
 ```rust
 /// Where coverage lands for the code a `macro_rules!` invocation generates, measured in
@@ -2025,7 +2025,7 @@ Add to `FullInput`: `NewDropImpl { file: String, line: usize, item: String }` an
 `Resolution::marked` renders `NoneMutants` as `none-plan mutants in <package_dir>`, with `.` for
 the tree root.
 
-- [ ] **Step 2: write the failing tests** in `resolve.rs`'s `mod test`.
+- [x] **Step 2: write the failing tests** in `resolve.rs`'s `mod test`.
 
 ```rust
 const GETTERS: &str = indoc! {"
@@ -2111,10 +2111,10 @@ fn a_new_drop_impl_for_a_type_the_base_has_runs_full() {
 The first test's last loop is the expression-position case. Without it, a changed `check!`
 marks nothing, whatever the probe says.
 
-- [ ] **Step 3: watch them fail.** Filter `test(/scope::resolve::/)`. Expected count: 11, of which
-  the 2 new ones fail.
+- [x] **Step 3: watch them fail.** Filter `test(/scope::resolve::/)`. Expected count: 11, of which
+  the 2 new ones fail. Batch D: 12, with Batch C's added test, of which the 2 new ones failed.
 
-- [ ] **Step 4: implement.** INTENT:
+- [x] **Step 4: implement.** INTENT:
 - **Macros.** A changed `macro_rules!` item marks two things. Its item-position invocations
   resolve as a changed invocation does. Every function whose tokens hold `<name>!` is marked, why
   `Names("<name>!")`. A changed item-position invocation, or one that a changed definition
@@ -2125,9 +2125,27 @@ marks nothing, whatever the probe says.
 - **Newly viable.** A new `impl Trait for T` of any other trait, where `T` names a type the base
   has, marks `NoneMutants` for `T`'s package, why `NewlyViable("<Trait> for <T>")`.
 
-- [ ] **Step 5: watch them pass.** Expected: 11 passed.
+**Departures, Batch D, Task 9.** RED: both new tests failed against Batch C's resolver.
+`a_changed_invocation_or_macro_rules_resolves_where_the_probe_found_its_coverage` failed at
+`resolve.rs:673`, `left: {}`, `right: {"src/lib.rs:5-5"}`.
+`a_new_drop_impl_for_a_type_the_base_has_runs_full` failed at `resolve.rs:728`, `left: None`,
+`right: Some("new_drop_impl")`.
 
-- [ ] **Step 6: commit.**
+| Departure | Why |
+|---|---|
+| `ItemKind::Macro` carries a `MacroItem`: the macro's name, and whether the item is a `macro_rules!` definition. `ItemKind::Impl { self_type, trait_name }` replaces `Module("impl")`. An impl's path is its namespace segment, such as `<Guard as Drop>`. The commit includes `tree.rs` | the rules read a macro's name and an impl's trait. A head impl maps to the base by its path, as other items do |
+| A function's identifiers hold `<name>!` for each macro its tokens invoke. An invocation's `!` stands alone. The `!` of `!=` is joined | the `names check!` mark reads them |
+| A head line in a macro item maps to the base through a line of the item that the diff did not insert. An invocation whose every line is new marks nothing | a macro item has no path. A wholly new invocation is a new item |
+| A new inherent impl marks nothing. A new trait impl for a type the base does not have marks nothing | both add functions that no test executed at the map. The displacement shapes are Task 12's |
+| Until Task 10, "a type the base has" is a named item of that name whose name derives through nothing or through an alias | Task 9 has no type index |
+| `ItemMacro` names the changed line. For an invocation that a changed definition reaches, it names the invocation's first line | the line says which input ran full |
+| A changed definition with no item-position invocation gives no `Lines` mark. It marks only the functions that name `<name>!` | the test's `check!` case. The definition's own extent holds no function |
+| `#[expect(clippy::trivially_copy_pass_by_ref)]` on the verbatim helper `getters_change` | it takes `&Probed`, as Batch C's `resolved_probed` does |
+
+- [x] **Step 5: watch them pass.** Expected: 11 passed. Batch D: 12 passed. The `scope::` filter
+  and the coverage map's tests: 28 passed.
+
+- [x] **Step 6: commit.**
 
 ```
 cargo fmt --all && cargo clippy --all-targets --all-features -- -D warnings

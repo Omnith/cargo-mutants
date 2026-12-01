@@ -6,7 +6,7 @@ use std::mem::discriminant;
 use camino::{Utf8Path, Utf8PathBuf};
 
 use super::diff::{Changes, FileChange};
-use super::tree::{Item, ItemKind, Refers, Tree};
+use super::tree::{Item, ItemKind, MacroItem, Refers, Tree};
 use super::{ForeignNames, FullInput, Probed};
 
 /// What a diff marks, read at the base and at the head.
@@ -37,6 +37,9 @@ pub(crate) enum Target {
         first: usize,
         last: usize,
     },
+    /// Every mutant of a package whose map plan is `none`. A new impl or an added derive
+    /// can make such a mutant compile, or reach it.
+    NoneMutants { package_dir: Utf8PathBuf },
 }
 
 /// Which rule made a mark, and the item that made it.
@@ -58,6 +61,9 @@ pub(crate) enum Why {
     Literal(String),
     /// A new item takes it over, by the shape given (design, Interfaces).
     Displaced(u8),
+    /// A new impl or an added derive, as `<trait> for <type>`, can make a mutant no test
+    /// reached compile, or reach it.
+    NewlyViable(String),
 }
 
 /// Resolve every changed line to marks.
@@ -83,6 +89,7 @@ pub(crate) fn resolve(
     let mut resolver = Resolver {
         base,
         head,
+        changes,
         foreign,
         probed,
         marks: BTreeSet::new(),
@@ -113,6 +120,7 @@ enum Side {
 struct Resolver<'a> {
     base: &'a Tree,
     head: &'a Tree,
+    changes: &'a Changes,
     /// Read by the caller rule.
     foreign: &'a ForeignNames,
     /// Read by the macro rules.
@@ -123,7 +131,7 @@ struct Resolver<'a> {
     resolved: BTreeSet<(Utf8PathBuf, &'static str, String)>,
 }
 
-impl Resolver<'_> {
+impl<'a> Resolver<'a> {
     /// Resolve the lines one file's diff changes.
     fn file(&mut self, change: &FileChange) -> Result<(), FullInput> {
         // Only Rust files resolve here. Task 14 adds the others.
@@ -201,12 +209,169 @@ impl Resolver<'_> {
                 self.module(file, &item.module, what);
                 Ok(())
             }
-            // Task 9 resolves item-position macros.
-            ItemKind::Macro | ItemKind::Verbatim => Err(FullInput::UnheldLine {
+            ItemKind::Impl {
+                self_type,
+                trait_name,
+            } => {
+                let at_base = side == Side::Base
+                    || self
+                        .base
+                        .item_by_path(file, &item.path, |kind| {
+                            matches!(kind, ItemKind::Impl { .. })
+                        })
+                        .is_some();
+                if at_base {
+                    self.module(file, &item.module, "impl");
+                    Ok(())
+                } else if let Some(trait_name) = trait_name {
+                    self.new_impl(file, line, trait_name, self_type)
+                } else {
+                    // A new inherent impl adds functions no test executed at the map.
+                    Ok(())
+                }
+            }
+            ItemKind::Macro(_) => {
+                let at_base = match side {
+                    Side::Base => Some(item),
+                    Side::Head => self.macro_at_base(file, item),
+                };
+                // An invocation every line of which is new marks nothing, as a new item.
+                match at_base {
+                    Some(at_base) => self.macro_item(file, line, at_base),
+                    None => Ok(()),
+                }
+            }
+            ItemKind::Verbatim => Err(FullInput::UnheldLine {
                 file: file.to_string(),
                 line,
             }),
         }
+    }
+
+    /// The base item of a macro item of the head: the macro item that holds the base line
+    /// of one of its lines the diff did not insert.
+    fn macro_at_base(&self, file: &Utf8Path, item: &Item) -> Option<&'a Item> {
+        let base = self.base;
+        item.lines
+            .clone()
+            .filter_map(|line| self.changes.base_line(file, line))
+            .filter_map(|line| base.item_at(file, line))
+            .find(|at_base| at_base.kind == item.kind)
+    }
+
+    /// Resolve a change to a macro item of the base: a `macro_rules!` definition, or an
+    /// item-position invocation.
+    fn macro_item(&mut self, file: &Utf8Path, line: usize, item: &Item) -> Result<(), FullInput> {
+        let ItemKind::Macro(MacroItem { name, definition }) = &item.kind else {
+            unreachable!("only a macro item resolves as one");
+        };
+        if !self
+            .resolved
+            .insert((file.to_owned(), "macro", item.lines.start().to_string()))
+        {
+            return Ok(());
+        }
+        if !definition {
+            return self.invocation(file, line, name, item);
+        }
+        // Its item-position invocations resolve as changed invocations. Its
+        // expression-position uses are inside their callers' extents (design, Measured
+        // 16), so it marks the functions that name it.
+        let base = self.base;
+        let invocations = base.items().filter(|(_, invocation)| {
+            invocation.kind
+                == ItemKind::Macro(MacroItem {
+                    name: name.clone(),
+                    definition: false,
+                })
+        });
+        for (invocation_file, invocation) in invocations {
+            self.invocation(invocation_file, *invocation.lines.start(), name, invocation)?;
+        }
+        let called = format!("{name}!");
+        self.mark_naming(&BTreeSet::from([called.clone()]), &called);
+        Ok(())
+    }
+
+    /// Mark where the probe found the coverage of the code an item-position invocation of
+    /// `name` generates: at the invocation, at the definition, or both.
+    ///
+    /// # Errors
+    ///
+    /// [`FullInput::ItemMacro`] when neither place is known: the probe found neither, or
+    /// only the definition and the tree has none.
+    fn invocation(
+        &mut self,
+        file: &Utf8Path,
+        line: usize,
+        name: &str,
+        invocation: &Item,
+    ) -> Result<(), FullInput> {
+        let why = Why::Macro(name.to_owned());
+        let mut marked = false;
+        if self.probed.macro_at_invocation {
+            self.marks.insert((lines(file, invocation), why.clone()));
+            marked = true;
+        }
+        if self.probed.macro_at_definition {
+            let definition = ItemKind::Macro(MacroItem {
+                name: name.to_owned(),
+                definition: true,
+            });
+            for (definition_file, item) in self.base.items() {
+                if item.kind == definition {
+                    self.marks
+                        .insert((lines(definition_file, item), why.clone()));
+                    marked = true;
+                }
+            }
+        }
+        if marked {
+            Ok(())
+        } else {
+            Err(FullInput::ItemMacro {
+                file: file.to_string(),
+                line,
+            })
+        }
+    }
+
+    /// Resolve a new `impl <trait_name> for <self_type>` whose header holds `line`.
+    ///
+    /// For a type the base has, a new `Drop` runs every mutant. Any other trait selects
+    /// the mutants of the type's package that no test reached, which it can make compile
+    /// or reach.
+    fn new_impl(
+        &mut self,
+        file: &Utf8Path,
+        line: usize,
+        trait_name: &str,
+        self_type: &str,
+    ) -> Result<(), FullInput> {
+        let packages = self
+            .base
+            .items()
+            .filter(|(_, item)| is_type_named(item, self_type))
+            .filter_map(|(file, _)| self.base.package_of(file))
+            .map(Utf8Path::to_owned)
+            .collect::<BTreeSet<_>>();
+        if packages.is_empty() {
+            return Ok(());
+        }
+        if trait_name == "Drop" {
+            return Err(FullInput::NewDropImpl {
+                file: file.to_string(),
+                line,
+                item: self_type.to_owned(),
+            });
+        }
+        for package_dir in packages {
+            self.marks.insert((
+                Target::NoneMutants { package_dir },
+                Why::NewlyViable(format!("{trait_name} for {self_type}")),
+            ));
+        }
+        Ok(())
     }
 
     /// Mark what a change to `item` of the base reaches.
@@ -242,7 +407,11 @@ impl Resolver<'_> {
                 let names = self.names_from(name, matches!(refers, Refers::Value(_)));
                 self.mark_naming(&names, name);
             }
-            ItemKind::Use { .. } | ItemKind::Module(_) | ItemKind::Macro | ItemKind::Verbatim => {}
+            ItemKind::Use { .. }
+            | ItemKind::Module(_)
+            | ItemKind::Impl { .. }
+            | ItemKind::Macro(_)
+            | ItemKind::Verbatim => {}
         }
     }
 
@@ -321,6 +490,25 @@ impl Resolver<'_> {
     }
 }
 
+/// A `Lines` target over the lines of `item` of `file`.
+fn lines(file: &Utf8Path, item: &Item) -> Target {
+    Target::Lines {
+        file: file.to_owned(),
+        first: *item.lines.start(),
+        last: *item.lines.end(),
+    }
+}
+
+/// Whether `item` is a type named `name`: a struct, enum, union, trait, `type` alias,
+/// associated type or foreign type, as a named item whose name derives through nothing
+/// or through an alias.
+fn is_type_named(item: &Item, name: &str) -> bool {
+    matches!(
+        &item.kind,
+        ItemKind::Named { name: n, refers: Refers::Nothing | Refers::Alias(_) } if n == name
+    )
+}
+
 /// Whether a line, without its indent, is a comment or a line inside a block comment.
 fn is_comment(text: &str) -> bool {
     text.starts_with("//") || text.starts_with("/*") || text.starts_with('*')
@@ -333,6 +521,10 @@ impl Target {
         match self {
             Target::Function { file, path } => format!("{file}: {path}"),
             Target::Lines { file, first, last } => format!("{file}:{first}-{last}"),
+            Target::NoneMutants { package_dir } if package_dir.as_str().is_empty() => {
+                "none-plan mutants in .".to_owned()
+            }
+            Target::NoneMutants { package_dir } => format!("none-plan mutants in {package_dir}"),
         }
     }
 }
@@ -349,6 +541,7 @@ impl Why {
             Why::Macro(item) => format!("macro {item}"),
             Why::Literal(item) => format!("literal {item}"),
             Why::Displaced(shape) => format!("displaced {shape}"),
+            Why::NewlyViable(item) => format!("newly_viable {item}"),
         }
     }
 }
@@ -396,7 +589,7 @@ mod test {
     use indoc::indoc;
 
     use super::*;
-    use crate::scope::test_util::{resolved, set, tree, unified};
+    use crate::scope::test_util::{resolved, resolved_probed, set, tree, unified};
 
     #[test]
     fn a_changed_function_body_marks_that_function_only() {
@@ -619,5 +812,110 @@ mod test {
         };
         let resolution = resolve(&base, &head, &changes, &ForeignNames::unknown(), &probed);
         assert_eq!(resolution.full(), Some("renamed_file"));
+    }
+
+    const GETTERS: &str = indoc! {"
+        macro_rules! getter {
+            ($name:ident, $value:expr) => { pub fn $name() -> u32 { $value } };
+        }
+        getter!(one, 1);
+        getter!(two, 2);
+        std::thread_local! { static N: u32 = 1; }
+        macro_rules! check {
+            ($x:expr) => { assert!($x > 0) };
+        }
+        pub fn uses_check(n: u32) -> u32 { check!(n); n + 1 }
+        pub fn plain() -> u32 { 3 }
+    "};
+
+    const AT_INVOCATION: Probed = Probed {
+        macro_at_invocation: true,
+        macro_at_definition: false,
+    };
+    const AT_DEFINITION: Probed = Probed {
+        macro_at_invocation: false,
+        macro_at_definition: true,
+    };
+    const NOWHERE: Probed = Probed {
+        macro_at_definition: false,
+        ..AT_DEFINITION
+    };
+
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "the plan's macro tests pass `&Probed`"
+    )]
+    fn getters_change(from: &str, to: &str, probed: &Probed) -> Resolution {
+        let head = GETTERS.replacen(from, to, 1);
+        assert_ne!(head, GETTERS, "{from:?} is in GETTERS");
+        resolved_probed(&[("src/lib.rs", GETTERS)], &[("src/lib.rs", &head)], probed)
+    }
+
+    #[test]
+    fn a_changed_invocation_or_macro_rules_resolves_where_the_probe_found_its_coverage() {
+        let row = ("getter!(two, 2);", "getter!(two, 22);");
+        let body = ("{ $value }", "{ $value + 0 }");
+        let foreign = ("static N: u32 = 1;", "static N: u32 = 2;");
+        assert_eq!(
+            getters_change(row.0, row.1, &AT_INVOCATION).marked(),
+            set(["src/lib.rs:5-5"])
+        );
+        assert_eq!(
+            getters_change(body.0, body.1, &AT_INVOCATION).marked(),
+            set(["src/lib.rs:4-4", "src/lib.rs:5-5"])
+        );
+        assert_eq!(
+            getters_change(foreign.0, foreign.1, &AT_INVOCATION).marked(),
+            set(["src/lib.rs:6-6"])
+        );
+        assert_eq!(
+            getters_change(row.0, row.1, &AT_DEFINITION).marked(),
+            set(["src/lib.rs:1-3"])
+        );
+        assert_eq!(
+            getters_change(body.0, body.1, &AT_DEFINITION).marked(),
+            set(["src/lib.rs:1-3"])
+        );
+        assert_eq!(
+            getters_change(foreign.0, foreign.1, &AT_DEFINITION).full(),
+            Some("item_macro")
+        );
+        for (from, to) in [row, body, foreign] {
+            assert_eq!(
+                getters_change(from, to, &NOWHERE).full(),
+                Some("item_macro"),
+                "{to}"
+            );
+        }
+        // An expression-position use has its coverage at its call site, inside its caller
+        // (design, Measured 16). Its definition marks the caller by name, wherever coverage
+        // of item-position invocations lands.
+        let expression = ("assert!($x > 0)", "assert!($x >= 0)");
+        for probed in [&AT_INVOCATION, &AT_DEFINITION, &NOWHERE] {
+            let resolution = getters_change(expression.0, expression.1, probed);
+            assert_eq!(
+                resolution.marked(),
+                set(["src/lib.rs: uses_check"]),
+                "{probed:?}"
+            );
+            assert_eq!(
+                resolution.why("src/lib.rs: uses_check"),
+                ["names check!"],
+                "{probed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_new_drop_impl_for_a_type_the_base_has_runs_full() {
+        let base = "pub struct Guard;\npub fn make() -> Guard { Guard }\n";
+        let head = format!("{base}impl Drop for Guard {{\n    fn drop(&mut self) {{}}\n}}\n");
+        let resolution = resolved(&[("src/lib.rs", base)], &[("src/lib.rs", &head)]);
+        assert_eq!(resolution.full(), Some("new_drop_impl"));
+        let fresh = format!(
+            "{base}pub struct Fresh;\nimpl Drop for Fresh {{\n    fn drop(&mut self) {{}}\n}}\n"
+        );
+        let resolution = resolved(&[("src/lib.rs", base)], &[("src/lib.rs", &fresh)]);
+        assert_eq!(resolution.full(), None);
     }
 }
