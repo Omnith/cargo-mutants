@@ -69,7 +69,8 @@ impl ForeignNames {
         }
     }
 
-    /// Foreign names already known, for tests and for a caller that has read them.
+    /// Foreign names already known, for tests.
+    #[cfg(test)]
     pub(crate) fn from_names<const N: usize>(names: [&str; N]) -> ForeignNames {
         ForeignNames {
             dirs: Vec::new(),
@@ -79,6 +80,7 @@ impl ForeignNames {
     }
 
     /// No source was read, so every method name is ambiguous.
+    #[cfg(test)]
     pub(crate) fn unknown() -> ForeignNames {
         ForeignNames {
             dirs: Vec::new(),

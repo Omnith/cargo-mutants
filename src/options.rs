@@ -190,6 +190,10 @@ pub struct Options {
     /// No `--in-diff`, `--shard` or `--iterate` cuts the run's mutants, so a coverage
     /// map of the run holds all of them. Only such a run writes a map.
     pub full_run: bool,
+
+    /// The coverage map that `--base-coverage` selects the mutants against, if given.
+    /// Such a run collects coverage whenever it can, because its plans need it.
+    pub base_coverage: Option<Utf8PathBuf>,
 }
 
 /// The value of an option that cargo-mutants might not be able to honor, and whether
@@ -483,6 +487,7 @@ impl Options {
             config_hash: None,
             packages: Vec::new(),
             full_run: args.in_diff.is_none() && args.shard.is_none() && !args.iterate,
+            base_coverage: args.base_coverage.clone(),
         };
         if let Some(jobs) = options.jobs
             && jobs > 8

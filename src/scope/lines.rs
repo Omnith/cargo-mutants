@@ -15,6 +15,10 @@ pub(crate) struct LineMap {
     /// C's line for each B line, by B's index from 0.
     map_of_base: Vec<Option<usize>>,
     /// B's line for each C line, by C's index from 0.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "no run reads a map line's base line yet")
+    )]
     base_of_map: Vec<Option<usize>>,
     changed: BTreeSet<usize>,
 }
@@ -68,6 +72,10 @@ impl LineMap {
 
     /// B's line for C's `map_line`, from 1, or `None` for a line deleted or changed since
     /// C.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "no run reads a map line's base line yet")
+    )]
     pub(crate) fn base_line(&self, map_line: usize) -> Option<usize> {
         *self.base_of_map.get(map_line.checked_sub(1)?)?
     }

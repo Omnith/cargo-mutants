@@ -35,6 +35,7 @@ use crate::output::{OutputDir, ScenarioOutput};
 use crate::package::PackageSelection;
 use crate::process::{Env, Exit, Process, TERMINATES_DESCENDANTS};
 use crate::scenario::Scenario;
+use crate::scope::Reason;
 use crate::timeouts::Timeouts;
 use crate::{Mutant, Result};
 
@@ -80,6 +81,10 @@ pub(crate) struct MutantTest {
     /// caught it then. A coverage map adds it to the mutant's plan.
     #[serde(skip)]
     pub confirm_killer: Option<FailedTest>,
+    /// Why `--base-coverage` selected the mutant. It is here, not in `selection`,
+    /// because `selection` exists only when coverage was collected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection_reason: Option<Reason>,
 }
 
 /// How one mutant's tests were selected by coverage, and what happened.
@@ -1377,6 +1382,7 @@ impl Runner<'_> {
             retested,
             selection: selection_record,
             confirm_killer,
+            selection_reason: None,
         };
         debug!(
             id,

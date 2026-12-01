@@ -24,10 +24,29 @@ pub(crate) mod typename;
 
 pub(crate) use foreign::ForeignNames;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt;
+use std::time::Instant;
 
-use camino::Utf8PathBuf;
+use camino::{Utf8Path, Utf8PathBuf};
+use cargo_metadata::TargetKind;
+use itertools::Itertools;
 use serde::Serialize;
+use tracing::{debug, trace, warn};
+
+use self::diff::Changes;
+use self::foreign::MethodCallers;
+use self::resolve::{Resolution, resolve};
+use self::select::{Candidate, Selection, select};
+use self::tree::{CrateRoot, Tree};
+use crate::exit_code::ExitCode;
+use crate::in_diff::DiffFilterError;
+use crate::mutant::Mutant;
+use crate::options::Options;
+use crate::path::Utf8PathSlashes;
+use crate::schemata::coverage::map::{CoverageMap, MapError, MapRead, description, read_map};
+use crate::schemata::{compile_time_packages, rust_sources};
+use crate::workspace::Workspace;
 
 /// Why a mutant was selected: `selection_reason` on each mutant's record in
 /// `schemata.json`, and in `--list --json`.
@@ -140,6 +159,8 @@ pub(crate) enum FullInput {
     ArgumentsDiffer { map: Vec<String> },
     /// The map's configuration file differs from this run's.
     ConfigDiffers,
+    /// The map was collected on another operating system or architecture.
+    MachineDiffers { map_os: String, map_arch: String },
     /// A marked function or test whose lines at the base hold `line`, which changed since
     /// the map. A change since the map may have strengthened it, and the branch may undo
     /// that.
@@ -186,6 +207,7 @@ impl FullInput {
             FullInput::VersionDiffers { .. } => "version_differs",
             FullInput::ArgumentsDiffer { .. } => "arguments_differ",
             FullInput::ConfigDiffers => "config_differs",
+            FullInput::MachineDiffers { .. } => "machine_differs",
             FullInput::LaggedSpan { .. } => "lagged_span",
             FullInput::TestNotInTree { .. } => "test_not_in_tree",
             FullInput::UnobservedChange { .. } => "unobserved_change",
@@ -197,6 +219,532 @@ impl FullInput {
             FullInput::BuildInput { .. } => "build_input",
         }
     }
+}
+
+/// What this run would write in the map's fields that shape a plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Today {
+    pub cargo_mutants_version: String,
+    pub arguments: Vec<String>,
+    pub packages: Vec<String>,
+    pub config_hash: Option<String>,
+    pub os: String,
+    pub arch: String,
+}
+
+impl Today {
+    /// What `options` would write.
+    pub(crate) fn of(options: &Options) -> Today {
+        Today {
+            cargo_mutants_version: crate::VERSION.to_owned(),
+            arguments: options.shaping_arguments.clone(),
+            packages: options.packages.clone(),
+            config_hash: options.config_hash.clone(),
+            os: std::env::consts::OS.to_owned(),
+            arch: std::env::consts::ARCH.to_owned(),
+        }
+    }
+
+    /// What `map` holds in those fields.
+    #[cfg(test)]
+    pub(crate) fn from_map(map: &CoverageMap) -> Today {
+        Today {
+            cargo_mutants_version: map.cargo_mutants_version.clone(),
+            arguments: map.arguments.clone(),
+            packages: map.packages.clone(),
+            config_hash: map.config_hash.clone(),
+            os: map.machine.os.clone(),
+            arch: map.machine.arch.clone(),
+        }
+    }
+}
+
+/// What makes a map's plans differ from this run's, checked in this order: the
+/// cargo-mutants version, the arguments and packages, the configuration, then the target
+/// it ran on. Another host of the same target scopes a run.
+pub(crate) fn map_differs(map: &CoverageMap, today: &Today) -> Option<FullInput> {
+    if map.cargo_mutants_version != today.cargo_mutants_version {
+        Some(FullInput::VersionDiffers {
+            map: map.cargo_mutants_version.clone(),
+        })
+    } else if map.arguments != today.arguments || map.packages != today.packages {
+        Some(FullInput::ArgumentsDiffer {
+            map: map.arguments.clone(),
+        })
+    } else if map.config_hash != today.config_hash {
+        Some(FullInput::ConfigDiffers)
+    } else if map.machine.os != today.os || map.machine.arch != today.arch {
+        Some(FullInput::MachineDiffers {
+            map_os: map.machine.os.clone(),
+            map_arch: map.machine.arch.clone(),
+        })
+    } else {
+        None
+    }
+}
+
+/// What a scoped run selected and why, for `schemata.json` and `--list --json`.
+#[derive(Debug, Clone)]
+pub(crate) struct ScopeRecord {
+    /// The map's path, as given.
+    pub map: Utf8PathBuf,
+    /// The input that ran every mutant, if one did.
+    pub full_input: Option<FullInput>,
+    /// Each selected mutant's reason, by its name with its line and column.
+    pub reasons: HashMap<String, Reason>,
+    /// Whether method callers were resolved, or `None` when no tree was read.
+    pub method_callers: Option<MethodCallers>,
+}
+
+/// The record of a scoped run, as `schemata.json` → `scope` holds it.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct ScopeReport {
+    map: String,
+    /// `scoped` or `full`.
+    mode: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    full_input: Option<FullInput>,
+    /// The number of selected mutants of each reason's kind.
+    selected_by_reason: BTreeMap<&'static str, usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    method_callers: Option<MethodCallers>,
+}
+
+impl ScopeRecord {
+    /// `full` when every mutant runs, else `scoped`.
+    pub(crate) fn mode(&self) -> &'static str {
+        if self.full_input.is_some() {
+            "full"
+        } else {
+            "scoped"
+        }
+    }
+
+    /// Why `mutant` was selected.
+    pub(crate) fn reason(&self, mutant: &Mutant) -> Option<&Reason> {
+        self.reasons.get(&mutant.name(true))
+    }
+
+    /// The count of selected mutants by reason kind.
+    fn by_reason(&self) -> BTreeMap<&'static str, usize> {
+        self.reasons
+            .values()
+            .map(Reason::kind)
+            .counts()
+            .into_iter()
+            .collect()
+    }
+
+    /// The record as `schemata.json` holds it.
+    pub(crate) fn report(&self) -> ScopeReport {
+        ScopeReport {
+            map: self.map.to_string(),
+            mode: self.mode(),
+            full_input: self.full_input.clone(),
+            selected_by_reason: self.by_reason(),
+            method_callers: self.method_callers.clone(),
+        }
+    }
+}
+
+/// Why a scoped run can't start.
+#[derive(Debug)]
+pub(crate) enum ScopeError {
+    /// The map can't be read.
+    Map(MapError),
+    /// The diff can't be read, or does not match the tree, as for `--in-diff`.
+    Diff(DiffFilterError),
+    /// The workspace's sources can't be read.
+    Read(anyhow::Error),
+}
+
+impl ScopeError {
+    pub(crate) fn exit_code(&self) -> ExitCode {
+        match self {
+            ScopeError::Map(_) => ExitCode::Usage,
+            ScopeError::Diff(err) => err.exit_code(),
+            ScopeError::Read(_) => ExitCode::Software,
+        }
+    }
+}
+
+impl fmt::Display for ScopeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ScopeError::Map(err) => err.fmt(f),
+            ScopeError::Diff(err) => err.fmt(f),
+            ScopeError::Read(err) => write!(f, "{err:#}"),
+        }
+    }
+}
+
+/// Select the mutants the diff at `diff_path` can affect, from the coverage map at
+/// `map_path`, in place of the `--in-diff` filter.
+///
+/// The map is read first. Then the diff is checked against the tree, as `--in-diff`
+/// checks it, on every file it names. A map another cargo-mutants wrote, or one whose
+/// arguments, packages, configuration or target differ from this run's, runs every
+/// mutant. Otherwise the workspace packages the map names are parsed at the base and at
+/// the head, with the packages they depend on, and the diff resolves against them.
+///
+/// # Errors
+///
+/// [`ScopeError`] for a map that can't be read, a diff that can't be read or that does
+/// not match the tree, and sources that can't be read.
+pub(crate) fn scope_mutants(
+    mutants: Vec<Mutant>,
+    diff_path: &Utf8Path,
+    map_path: &Utf8Path,
+    workspace: &Workspace,
+    options: &Options,
+) -> Result<(Vec<Mutant>, ScopeRecord), ScopeError> {
+    let start = Instant::now();
+    let read = read_map(map_path).map_err(ScopeError::Map)?;
+    let diff_bytes = std::fs::read(diff_path)
+        .map_err(|err| ScopeError::Diff(DiffFilterError::File(err.to_string())))?;
+    let changes =
+        Changes::parse(&String::from_utf8_lossy(&diff_bytes)).map_err(ScopeError::Diff)?;
+    if changes.files.is_empty() {
+        return Err(ScopeError::Diff(DiffFilterError::EmptyDiff));
+    }
+    let root = workspace.root();
+    changes
+        .check_head(|path| std::fs::read_to_string(root.join(path)).ok())
+        .map_err(ScopeError::Diff)?;
+    let mut record = ScopeRecord {
+        map: map_path.to_owned(),
+        full_input: None,
+        reasons: HashMap::new(),
+        method_callers: None,
+    };
+    let mut marks = 0;
+    let map = match read {
+        MapRead::OtherVersion {
+            version,
+            cargo_mutants_version,
+        } => Err(FullInput::VersionDiffers {
+            map: cargo_mutants_version.unwrap_or_else(|| format!("map version {version}")),
+        }),
+        MapRead::Map(map) => match map_differs(&map, &Today::of(options)) {
+            Some(input) => Err(input),
+            None => Ok(map),
+        },
+    };
+    let selection = match map {
+        Err(input) => Selection::Full(input),
+        Ok(map) => {
+            let workspace_packages = WorkspacePackages::read(workspace.metadata());
+            match Trees::read(&workspace_packages, &map, &changes, root) {
+                Err(err) => return Err(ScopeError::Read(err)),
+                Ok(Err(input)) => Selection::Full(input),
+                Ok(Ok(trees)) => {
+                    let foreign = ForeignNames::scan(
+                        workspace_packages.foreign_dirs.clone(),
+                        sysroot().as_deref(),
+                    );
+                    record.method_callers = Some(foreign.method_callers());
+                    let resolution = resolve(&trees.base, &trees.head, &changes, &foreign, &PROBED);
+                    if let Resolution::Marked(found) = &resolution {
+                        marks = found.len();
+                    }
+                    let candidates = mutants.iter().map(candidate).collect::<Vec<_>>();
+                    select(
+                        &candidates,
+                        &resolution,
+                        &changes,
+                        &map,
+                        &trees.base,
+                        &workspace_packages.packages(&options.packages),
+                    )
+                }
+            }
+        }
+    };
+    let selected = match selection {
+        Selection::Full(input) => {
+            warn!(
+                input = input.kind(),
+                "The coverage map can't scope this change, so every mutant runs: {}",
+                input.kind()
+            );
+            for mutant in &mutants {
+                record.reasons.insert(
+                    mutant.name(true),
+                    Reason::Full {
+                        input: input.clone(),
+                    },
+                );
+            }
+            record.full_input = Some(input);
+            mutants
+        }
+        Selection::Scoped(reasons) => mutants
+            .into_iter()
+            .zip(reasons)
+            .filter_map(|(mutant, reason)| {
+                record.reasons.insert(mutant.name(true), reason?);
+                Some(mutant)
+            })
+            .collect(),
+    };
+    for mutant in &selected {
+        trace!(
+            name = mutant.name(true),
+            reason = ?record.reason(mutant),
+            "scope.selected"
+        );
+    }
+    debug!(
+        mode = record.mode(),
+        by_reason = ?record.by_reason(),
+        marks,
+        selected = selected.len(),
+        seconds = start.elapsed().as_secs_f64(),
+        "scope.select.done"
+    );
+    Ok((selected, record))
+}
+
+/// A mutant as selection sees it.
+fn candidate(mutant: &Mutant) -> Candidate {
+    Candidate {
+        file: Utf8PathBuf::from(mutant.source_file.tree_relative_slashes()),
+        span: mutant.span,
+        description: description(mutant),
+    }
+}
+
+/// The workspace's packages, as `cargo metadata` gives them, by directory from the tree
+/// root.
+#[derive(Debug)]
+struct WorkspacePackages {
+    /// Each package's directory, by name.
+    dirs: BTreeMap<String, Utf8PathBuf>,
+    /// The workspace packages each depends on directly, any kind, by name.
+    depends_on: BTreeMap<String, BTreeSet<String>>,
+    crates: Vec<CrateRoot>,
+    /// See [`Packages::compile_time`].
+    compile_time: BTreeSet<Utf8PathBuf>,
+    /// The directories of the packages outside the workspace, whose method names are
+    /// foreign.
+    foreign_dirs: Vec<Utf8PathBuf>,
+}
+
+impl WorkspacePackages {
+    fn read(metadata: &cargo_metadata::Metadata) -> WorkspacePackages {
+        let root = &metadata.workspace_root;
+        let relative = |manifest: &Utf8Path| {
+            let dir = manifest
+                .parent()
+                .expect("a manifest has a parent directory");
+            Utf8PathBuf::from(dir.strip_prefix(root).unwrap_or(dir).to_slash_path())
+        };
+        let workspace = metadata.workspace_packages();
+        let names = workspace
+            .iter()
+            .map(|package| package.name.to_string())
+            .collect::<BTreeSet<_>>();
+        let mut packages = WorkspacePackages {
+            dirs: BTreeMap::new(),
+            depends_on: BTreeMap::new(),
+            crates: Vec::new(),
+            compile_time: BTreeSet::new(),
+            foreign_dirs: Vec::new(),
+        };
+        let compile_time_names = compile_time_packages(metadata);
+        for package in &workspace {
+            let name = package.name.to_string();
+            let dir = relative(&package.manifest_path);
+            packages.depends_on.insert(
+                name.clone(),
+                package
+                    .dependencies
+                    .iter()
+                    .map(|dep| dep.name.clone())
+                    .filter(|dep| names.contains(dep))
+                    .collect(),
+            );
+            let mut proc_macro = false;
+            for target in &package.targets {
+                let Ok(crate_root) = target.src_path.strip_prefix(root) else {
+                    continue;
+                };
+                proc_macro |= target.kind.contains(&TargetKind::ProcMacro);
+                packages.crates.push(CrateRoot {
+                    name: target.name.replace('-', "_"),
+                    root: Utf8PathBuf::from(crate_root.to_slash_path()),
+                    package_dir: dir.clone(),
+                    build_script: target.kind.contains(&TargetKind::CustomBuild),
+                    proc_macro: target.kind.contains(&TargetKind::ProcMacro),
+                });
+            }
+            // `compile_time_packages` leaves out the proc-macro package itself.
+            if proc_macro || compile_time_names.contains(&name) {
+                packages.compile_time.insert(dir.clone());
+            }
+            packages.dirs.insert(name, dir);
+        }
+        packages.foreign_dirs = metadata
+            .packages
+            .iter()
+            .filter(|package| !metadata.workspace_members.contains(&package.id))
+            .filter_map(|package| package.manifest_path.parent().map(Utf8Path::to_owned))
+            .collect();
+        packages
+    }
+
+    /// `names` and every workspace package they depend on, directly or not.
+    fn with_dependencies<'n>(&self, names: impl IntoIterator<Item = &'n str>) -> BTreeSet<String> {
+        let mut found = BTreeSet::new();
+        let mut queue = names.into_iter().map(str::to_owned).collect::<Vec<_>>();
+        while let Some(name) = queue.pop() {
+            if found.insert(name.clone()) {
+                queue.extend(self.depends_on.get(&name).into_iter().flatten().cloned());
+            }
+        }
+        found
+    }
+
+    /// The directory of each name.
+    fn dirs_of(&self, names: &BTreeSet<String>) -> BTreeSet<Utf8PathBuf> {
+        names
+            .iter()
+            .filter_map(|name| self.dirs.get(name))
+            .cloned()
+            .collect()
+    }
+
+    /// Where a change reaches every test through the build, for a run on `invoked`.
+    fn packages(&self, invoked: &[String]) -> Packages {
+        let mut depended_on = self.with_dependencies(invoked.iter().map(String::as_str));
+        for name in invoked {
+            depended_on.remove(name);
+        }
+        let mut dependents: BTreeMap<Utf8PathBuf, BTreeSet<Utf8PathBuf>> = BTreeMap::new();
+        for name in self.dirs.keys() {
+            let mut dependencies = self.with_dependencies([name.as_str()]);
+            dependencies.remove(name);
+            for dependency in self.dirs_of(&dependencies) {
+                dependents
+                    .entry(dependency)
+                    .or_default()
+                    .insert(self.dirs[name].clone());
+            }
+        }
+        Packages {
+            compile_time: self.compile_time.clone(),
+            depended_on: self.dirs_of(&depended_on),
+            dependents,
+        }
+    }
+}
+
+/// The base and head trees of a scoped run.
+struct Trees {
+    base: Tree,
+    head: Tree,
+}
+
+impl Trees {
+    /// Parse the workspace packages that hold a file the map names, and every workspace
+    /// package they depend on: at the head from the tree under `root`, and at the base
+    /// with the diff reversed.
+    ///
+    /// The outer error is a source that can't be read. The inner one is an input that
+    /// runs every mutant: a file `syn` can't parse, or one whose base the diff can't
+    /// rebuild.
+    fn read(
+        workspace: &WorkspacePackages,
+        map: &CoverageMap,
+        changes: &Changes,
+        root: &Utf8Path,
+    ) -> anyhow::Result<Result<Trees, FullInput>> {
+        // A map with no files still names its functions' and mutants' files.
+        let named = map
+            .files
+            .keys()
+            .chain(map.mutants.iter().map(|mutant| &mutant.file))
+            .chain(
+                map.selections
+                    .iter()
+                    .flat_map(|selection| &selection.functions)
+                    .flat_map(|function| &function.extents)
+                    .map(|extent| &extent.file),
+            )
+            .map(Utf8Path::new)
+            .collect::<BTreeSet<_>>();
+        let holding = workspace
+            .dirs
+            .iter()
+            .filter(|(_, dir)| named.iter().any(|file| file.starts_with(dir.as_path())))
+            .map(|(name, _)| name.as_str());
+        let parsed = workspace.dirs_of(&workspace.with_dependencies(holding));
+        let crates = workspace
+            .crates
+            .iter()
+            .filter(|krate| parsed.contains(&krate.package_dir))
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut head_sources = BTreeMap::new();
+        for dir in &parsed {
+            for (path, text) in rust_sources(&root.join(dir), root)? {
+                head_sources.insert(Utf8PathBuf::from(path), text);
+            }
+        }
+        let mut base_sources = BTreeMap::new();
+        for (path, text) in &head_sources {
+            let change = changes.files.iter().find(|change| change.path == *path);
+            // A file the diff adds is not at the base.
+            if change.is_some_and(|change| change.base_path.is_none()) {
+                continue;
+            }
+            let base_path = change
+                .and_then(|change| change.base_path.clone())
+                .unwrap_or_else(|| path.clone());
+            match changes.base_text(path, Some(text)) {
+                Ok(base) => base_sources.insert(base_path, base),
+                Err(input) => return Ok(Err(input)),
+            };
+        }
+        // A `.rs` file the diff deletes, in a parsed package.
+        for change in &changes.files {
+            let deleted = !root.join(&change.path).exists()
+                && change.path.extension() == Some("rs")
+                && parsed.iter().any(|dir| change.path.starts_with(dir));
+            if deleted {
+                match changes.base_text(&change.path, None) {
+                    Ok(base) => base_sources.insert(change.path.clone(), base),
+                    Err(input) => return Ok(Err(input)),
+                };
+            }
+        }
+        let also = |sources: &BTreeMap<Utf8PathBuf, String>| {
+            map.files
+                .keys()
+                .map(Utf8PathBuf::from)
+                .filter(|file| sources.contains_key(file))
+                .collect::<BTreeSet<_>>()
+        };
+        let (also_base, also_head) = (also(&base_sources), also(&head_sources));
+        let trees =
+            Tree::parse(base_sources.into_iter().collect(), &crates, &also_base).and_then(|base| {
+                Tree::parse(head_sources.into_iter().collect(), &crates, &also_head)
+                    .map(|head| Trees { base, head })
+            });
+        Ok(trees)
+    }
+}
+
+/// The sysroot `rustc` reports, whose `rust-src` holds the standard library's source.
+fn sysroot() -> Option<Utf8PathBuf> {
+    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_owned());
+    let output = std::process::Command::new(rustc)
+        .args(["--print", "sysroot"])
+        .output()
+        .ok()?;
+    let text = String::from_utf8(output.stdout).ok()?;
+    Some(Utf8PathBuf::from(text.trim()))
+        .filter(|path| output.status.success() && !path.as_str().is_empty())
 }
 
 /// What the compiled probe measured about where coverage lands for code a
@@ -218,6 +766,21 @@ pub(crate) const PROBED: Probed = Probed {
     macro_at_definition: true,
 };
 
+impl Reason {
+    /// The `kind` it serializes as.
+    pub(crate) fn kind(&self) -> &'static str {
+        match self {
+            Reason::InDiff => "in_diff",
+            Reason::ChangedSinceMap => "changed_since_map",
+            Reason::Test { .. } => "test",
+            Reason::Displaced { .. } => "displaced",
+            Reason::Unplanned { .. } => "unplanned",
+            Reason::NewlyViable { .. } => "newly_viable",
+            Reason::Full { .. } => "full",
+        }
+    }
+}
+
 #[cfg(test)]
 impl Reason {
     /// The reason as `in_diff`, `test <test> <item>` and so on, as the selection tests
@@ -235,6 +798,52 @@ impl Reason {
             Reason::Unplanned { item } => format!("unplanned {item}"),
             Reason::NewlyViable { item } => format!("newly_viable {item}"),
             Reason::Full { input } => format!("full {}", input.kind()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    #[expect(
+        clippy::type_complexity,
+        clippy::semicolon_if_nothing_returned,
+        reason = "the plan's verbatim test, as rustfmt lays it out"
+    )]
+    fn a_map_that_differs_from_this_run_in_what_shapes_a_plan_runs_full() {
+        let mut map = CoverageMap::empty();
+        map.machine.os = std::env::consts::OS.to_owned();
+        map.machine.arch = std::env::consts::ARCH.to_owned();
+        let today = Today::from_map(&map);
+        assert_eq!(map_differs(&map, &today), None);
+        // Another host of the same target scopes a run.
+        let mut bigger = map.clone();
+        bigger.machine.logical_cpus = 64;
+        assert_eq!(map_differs(&bigger, &today), None);
+        let cases: [(&str, fn(&mut CoverageMap)); 6] = [
+            ("version_differs", |m| {
+                m.cargo_mutants_version = "0.0.0-other".to_owned()
+            }),
+            ("arguments_differ", |m| {
+                m.arguments.push("--features=f".to_owned())
+            }),
+            ("arguments_differ", |m| m.packages.push("other".to_owned())),
+            ("config_differs", |m| {
+                m.config_hash = Some("0123456789abcdef".to_owned())
+            }),
+            ("machine_differs", |m| m.machine.os = "plan9".to_owned()),
+            ("machine_differs", |m| m.machine.arch = "sparc".to_owned()),
+        ];
+        for (kind, change) in cases {
+            let mut other = map.clone();
+            change(&mut other);
+            assert_eq!(
+                map_differs(&other, &today).map(|f| f.kind()),
+                Some(kind),
+                "{kind}"
+            );
         }
     }
 }

@@ -296,14 +296,19 @@ impl Tree {
                 test: false,
             })
             .collect();
-        queue.extend(also.iter().map(|file| Reach {
-            file: file.clone(),
-            module: None,
-            krate: None,
-            mod_dir: parent_dir(file),
-            test: false,
-        }));
-        while let Some(reach) = queue.pop_front() {
+        // A file only `also` names is taken once the crate roots reach nothing more, so a
+        // file both name keeps the module and the crate its root gives it.
+        let mut also: VecDeque<Reach> = also
+            .iter()
+            .map(|file| Reach {
+                file: file.clone(),
+                module: None,
+                krate: None,
+                mod_dir: parent_dir(file),
+                test: false,
+            })
+            .collect();
+        while let Some(reach) = queue.pop_front().or_else(|| also.pop_front()) {
             if files.contains_key(&reach.file) {
                 continue;
             }
@@ -1849,5 +1854,43 @@ mod test {
             try_tree(&[("src/lib.rs", "mod inner;\n"), ("src/inner.rs", "fn {\n")]),
             Err(FullInput::Parse { .. })
         ));
+    }
+
+    #[test]
+    fn a_file_a_map_names_keeps_the_module_a_crate_root_gives_it() {
+        let sources = vec![
+            ("src/lib.rs".into(), "pub mod pack;\n".to_owned()),
+            (
+                "src/pack.rs".into(),
+                "#[cfg(test)]\nmod tests {\n    #[test]\n    fn packs() {}\n}\n".to_owned(),
+            ),
+            ("src/stray.rs".into(), "pub fn stray() {}\n".to_owned()),
+        ];
+        let crates = [CrateRoot {
+            name: "p".to_owned(),
+            root: "src/lib.rs".into(),
+            package_dir: Utf8PathBuf::new(),
+            build_script: false,
+            proc_macro: false,
+        }];
+        let also = BTreeSet::from(["src/pack.rs".into(), "src/stray.rs".into()]);
+        let tree = Tree::parse(sources, &crates, &also).unwrap();
+        let crate_paths = tree
+            .functions()
+            .map(|f| (f.path.as_str(), f.crate_path.as_deref()))
+            .collect_vec();
+        // A file only the map names is indexed, with no crate path.
+        assert_eq!(
+            crate_paths,
+            [
+                ("tests::packs", Some("pack::tests::packs")),
+                ("stray", None)
+            ]
+        );
+        assert_eq!(
+            tree.crate_of(Utf8Path::new("src/pack.rs"))
+                .map(|c| c.name.as_str()),
+            Some("p")
+        );
     }
 }

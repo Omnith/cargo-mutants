@@ -30,7 +30,6 @@ pub(crate) mod collect;
 pub(crate) mod decision;
 mod listing;
 pub(crate) mod llvm;
-#[expect(dead_code, reason = "unused until `--base-coverage` reads the map")]
 pub(crate) mod map;
 
 use std::collections::{BTreeSet, HashMap, HashSet};

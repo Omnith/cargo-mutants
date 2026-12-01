@@ -36,10 +36,6 @@ mod pretty;
 mod process;
 mod scenario;
 mod schemata;
-#[expect(
-    dead_code,
-    reason = "the map writer reads the tree; the rest is unused until `--base-coverage`"
-)]
 mod scope;
 mod shard;
 mod source;
@@ -428,6 +424,10 @@ pub struct Args {
     #[arg(long, short = 'D', help_heading = "Filters")]
     in_diff: Option<Utf8PathBuf>,
 
+    /// Select the mutants the --in-diff diff can affect, from the coverage map a run with coverage wrote to mutants.out/coverage.json.
+    #[arg(long, requires = "in_diff", help_heading = "Filters")]
+    base_coverage: Option<Utf8PathBuf>,
+
     /// Skip mutants that were caught in previous runs.
     #[arg(long, help_heading = "Filters")]
     iterate: bool,
@@ -633,6 +633,12 @@ fn main() -> Result<ExitCode> {
     debug!(?config);
     debug!(?args.features);
     let mut options = Options::new(&args, &config)?;
+    if options.base_coverage.is_some() && options.test_selection.value == TestSelection::All {
+        error!(
+            "--base-coverage can't be used with --test-selection=all: the map's plans select tests by coverage"
+        );
+        return Ok(ExitCode::Usage);
+    }
     options.shaping_arguments = shaping_arguments(&arg_matches, workspace.root());
     options.config_hash = config_path
         .map(|path| std::fs::read(&path).with_context(|| format!("read config {path}")))
@@ -679,7 +685,23 @@ fn main() -> Result<ExitCode> {
         return Ok(ExitCode::Success);
     }
     let mut mutants = discovered.mutants;
-    if let Some(diff_path) = &args.in_diff {
+    let mut scope_record = None;
+    if let (Some(diff_path), Some(map_path)) = (&args.in_diff, &args.base_coverage) {
+        match scope::scope_mutants(mutants, diff_path, map_path, &workspace, &options) {
+            Ok((selected, record)) => {
+                mutants = selected;
+                scope_record = Some(record);
+            }
+            Err(err) => {
+                if err.exit_code() == ExitCode::Success {
+                    info!("{err}");
+                } else {
+                    error!("{err}");
+                }
+                return Ok(err.exit_code());
+            }
+        }
+    } else if let Some(diff_path) = &args.in_diff {
         mutants = match diff_filter_file(mutants, diff_path) {
             Ok(mutants) => mutants,
             Err(err) => {
@@ -696,7 +718,10 @@ fn main() -> Result<ExitCode> {
         mutants = options.sharding().shard(*shard, mutants);
     }
     if args.list {
-        print!("{}", list_mutants(&mutants, &options));
+        print!(
+            "{}",
+            list_mutants(&mutants, &options, scope_record.as_ref())
+        );
         Ok(ExitCode::Success)
     } else {
         // Reject invalid options before the output dir rotates away any previous results.
@@ -725,6 +750,7 @@ fn main() -> Result<ExitCode> {
                 &options,
                 &console,
                 overrides.removed,
+                scope_record.as_ref(),
             )?
         } else {
             test_mutants(mutants, &workspace, output_dir, &options, &console)?
@@ -779,7 +805,7 @@ fn mutate_file(path: &Path, options: &Options) -> Result<()> {
     .context("single source file is outside of tree??")?;
     let error_exprs = options.parsed_error_exprs()?;
     let (mutants, _mod_refs) = walk_file(&source_file, &error_exprs, options)?;
-    print!("{}", list_mutants(&mutants, options));
+    print!("{}", list_mutants(&mutants, options, None));
     Ok(())
 }
 

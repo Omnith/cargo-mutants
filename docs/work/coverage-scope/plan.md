@@ -3667,7 +3667,7 @@ git commit -m 'Resolve a changed non-Rust file through the literals that name it
 **Files:** create `testdata/coverage_scope/`. Modify `src/main.rs`, `src/list.rs`,
 `src/scope/mod.rs`, `src/schemata/mod.rs`, `src/schemata/run.rs`, `tests/main.rs`.
 
-- [ ] **Step 1: write the testdata tree.** `copy_of_testdata` renames every `Cargo_test.toml`.
+- [x] **Step 1: write the testdata tree.** `copy_of_testdata` renames every `Cargo_test.toml`.
 
 `testdata/coverage_scope/Cargo_test.toml`:
 
@@ -3835,7 +3835,7 @@ fn nine_is_under_the_limit_and_ten_is_not() {
 
 `testdata/coverage_scope/app/data/greeting.txt` holds `hello` and a newline.
 
-- [ ] **Step 2: write the failing tests** in `tests/main.rs`, after Task 5's.
+- [x] **Step 2: write the failing tests** in `tests/main.rs`, after Task 5's.
 
 ```rust
 /// Apply `edits`, each `from` replaced once by `to`, to `file` of the copy `tree`, and
@@ -4088,12 +4088,17 @@ Add `"--base-coverage", "m.json"` to the respelled argv of Task 2's
 the flag exists. Add `"base_coverage"` to `NOT_SHAPING` in `map.rs` in the same step: Batch A left it
 out, because `every_argument_shaping_arguments_drops_is_an_argument` refuses an id `Args` lacks.
 
-- [ ] **Step 3: watch them fail.** Filters
+- [x] **Step 3: watch them fail.** Filters
   `test(/^(base_coverage_|coverage_scope_(list|run_reports))/)`, expected count 6, and
   `test(/scope::a_map_that_differs/)`, expected 1. The three `base_coverage_` tests fail on the
-  unknown flag.
+  unknown flag. Batch F: the first filter matched 6, and 5 failed on the unknown flag.
+  `base_coverage_refuses_test_selection_all` passed, because clap's usage line for the unknown
+  argument names `--test-selection`. The second filter matched 0, because the test is under
+  `scope::test::`. `test(/scope::test::a_map_that_differs/)` matched 1, and failed at
+  `mod.rs:318`, `left: None`, `right: Some("version_differs")`. The shaping test failed on the
+  unknown `--base-coverage`.
 
-- [ ] **Step 4: implement.**
+- [x] **Step 4: implement.**
   - `Args` in `src/main.rs` gains `--base-coverage <FILE>`, `requires = "in_diff"`, under the
     `Filters` heading. Its help: `Select the mutants the --in-diff diff can affect, from the
     coverage map a run with coverage wrote to mutants.out/coverage.json.` With
@@ -4134,9 +4139,27 @@ out, because `every_argument_shaping_arguments_drops_is_an_argument` refuses an 
     marks and marked tests, and the seconds taken. One trace event per selected mutant,
     `scope.selected`, with its name and reason.
 
-- [ ] **Step 5: watch them pass.** Same filter. Expected: 4 passed, 0 `SKIPPED`.
+**Departures, Batch F, Task 15.**
 
-- [ ] **Step 6: commit.**
+| Departure | Why |
+|---|---|
+| **`Tree::parse` took a file the map names before a crate root's `mod` items reached it. That was wrong, and Batch B wrote it.** Such a file was indexed with no module and no crate path, and the crate walk then skipped it. `coverage_scope_list_selects_across_files_and_packages_in_coverage_scope_tree` ran every mutant on `test_not_in_tree` for `pack::tests::pack_offsets_the_kind`. An added test, `a_file_a_map_names_keeps_the_module_a_crate_root_gives_it`, failed at `tree.rs:1878`, `left: [("tests::packs", None), ("stray", None)]`. A file only `also` names is now taken once the crate roots reach nothing more. The commit includes `tree.rs` | the map writer passes no `also` files, so no run showed it before the scope read the map's files |
+| `coverage_scope_run_reports_a_survivor_…` asserted that `mutant_tests` is not empty. **That was wrong for this tree.** No test executes `add` at the head, so no test process records the schema's code in the baseline. `markers_not_recorded` then sends all 4 mutants to the classic way, and their reasons are in `fallback_mutants`. The test now reads both lists. No test runs an embedded mutant's `selection_reason` | design Part 5 puts the reason on both records. The existing sandbox guard is not this item's to change |
+| `base_coverage_refuses_test_selection_all` passed at RED. After GREEN, a probe that turned off the refusal failed it: stderr said `can't read coverage map`. Reversed by an edit | Step 3 says why it passed at RED |
+| `scope_mutants(mutants, diff_path, map_path, workspace, options)` takes the two paths, not `&Args`. It returns `ScopeError`: an unreadable map exits 1, a diff fails as `--in-diff` fails, and an unreadable source exits 70. An empty diff exits 0, as `--in-diff` does | `Args` is private to `main.rs` |
+| The parsed packages are those that hold a file, a function's extent or a mutant of the map, with every workspace package they depend on. `Packages::depended_on` leaves out the invoked packages themselves. `dependents` follows every dependency kind | a map with no files still names its functions' and mutants' files |
+| The base tree leaves out a file the diff adds. A `.rs` file the diff deletes, in a parsed package, is rebuilt from the diff | the head's file list is the walk's input |
+| `scope.select.done` records the marks and the selected count, not the marked tests | `Selection` is verbatim and does not carry them |
+| `schemata.json` → `scope` is `ScopeReport`: `map`, `mode`, `full_input`, `selected_by_reason` and `method_callers`. Each record's reason is looked up by the mutant's name in the report | the report already names each record by `name(true)` |
+| `ForeignNames::from_names` and `unknown` are `#[cfg(test)]`. `LineMap::base_line` and its field carry `#[cfg_attr(not(test), expect(dead_code))]`. `mod scope`'s and `mod map`'s `#[expect(dead_code)]` are gone | `--base-coverage` reads the rest. Nothing outside the tests reads those three |
+| `schemata::compile_time_packages` and `rust_sources` are `pub(crate)`. `map::description` is shared by the map writer and the scope's candidates | each has a second reader |
+| `#[expect(clippy::type_complexity, clippy::semicolon_if_nothing_returned)]` on the verbatim `a_map_that_differs_…` test, and `assert_ne!` for one `assert!(!listed.is_empty())` | clippy 1.100, after rustfmt's layout |
+
+- [x] **Step 5: watch them pass.** Same filter. Expected: 4 passed, 0 `SKIPPED`. Batch F: the
+  filter's 6 passed, 0 `SKIPPED`. `scope::test::a_map_that_differs`, the two shaping tests and the
+  added tree test passed. The `scope::`, coverage map and `reads::` filter with the six: 70 passed.
+
+- [x] **Step 6: commit.**
 
 ```
 cargo fmt --all && cargo clippy --all-targets --all-features -- -D warnings

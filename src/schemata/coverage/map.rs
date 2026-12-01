@@ -349,21 +349,10 @@ pub(crate) fn build_map(inputs: &MapInputs<'_>) -> CoverageMap {
             let mutant = input.mutant;
             let selection = selections.iter().position(|s| s.key == input.key);
             let plan = map_plan(&input.tested, selection.map(|i| &mut map_selections[i]));
-            let full_name = mutant.name(true);
-            let prefix = format!(
-                "{}:{}:{}: ",
-                mutant.source_file.tree_relative_slashes(),
-                mutant.span.start.line,
-                mutant.span.start.column
-            );
-            let description = full_name
-                .strip_prefix(&prefix)
-                .unwrap_or(&full_name)
-                .to_owned();
             MapMutant {
                 file: mutant.source_file.tree_relative_slashes(),
                 span: mutant.span,
-                description,
+                description: description(mutant),
                 selection,
                 plan,
             }
@@ -568,6 +557,22 @@ fn map_selection(selection: &Collected, tree: &Tree) -> MapSelection {
     }
 }
 
+/// A mutant's name without its file and position, such as `replace + with - in add`, as
+/// the map records it and a scoped run finds it again.
+pub(crate) fn description(mutant: &Mutant) -> String {
+    let full_name = mutant.name(true);
+    let prefix = format!(
+        "{}:{}:{}: ",
+        mutant.source_file.tree_relative_slashes(),
+        mutant.span.start.line,
+        mutant.span.start.column
+    );
+    full_name
+        .strip_prefix(&prefix)
+        .unwrap_or(&full_name)
+        .to_owned()
+}
+
 /// Where an extent is, as a key: its file, and its start and end as line and column.
 type Place = (String, (usize, usize), (usize, usize));
 
@@ -634,7 +639,8 @@ const NOT_SHAPING: &[&str] = &[
     "timeout_multiplier",
     // Where the tree is, which `manifest_path` records relative to the tree.
     "dir",
-    // Scoping to a diff, a shard or an earlier run.
+    // Scoping to a diff, a map, a shard or an earlier run.
+    "base_coverage",
     "in_diff",
     "iterate",
     "shard",
@@ -862,6 +868,8 @@ mod test {
             "--list",
             "--json",
             "--test-selection=coverage",
+            "--base-coverage",
+            "m.json",
             "--",
             "--include-ignored",
         ]);

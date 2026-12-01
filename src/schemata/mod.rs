@@ -85,6 +85,7 @@ use crate::package::PackageSelection;
 use crate::path::Utf8PathSlashes;
 use crate::scenario::Scenario;
 use crate::scope::tree::{CrateRoot, Tree};
+use crate::scope::{Reason, ScopeRecord, ScopeReport};
 use crate::timeouts::Timeouts;
 use crate::workspace::Workspace;
 use crate::{BaselineStrategy, Result};
@@ -351,6 +352,12 @@ struct Report {
     /// again, what that cost, and how it ended.
     #[serde(skip_serializing_if = "Option::is_none")]
     baseline_retry: Option<BaselineRetry>,
+    /// What `--base-coverage` selected and why, if given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scope: Option<ScopeReport>,
+    /// Each selected mutant's reason, by its name, from `--base-coverage`.
+    #[serde(skip)]
+    selection_reasons: HashMap<String, Reason>,
     /// Number of mutants tested at once: `--jobs` if given, or else chosen by
     /// `jobs_probe`.
     test_jobs: usize,
@@ -541,6 +548,9 @@ struct FallbackMutant {
     blame: Vec<Blame>,
     /// The errors prove the mutant unviable, without building it classically.
     proven_unviable: bool,
+    /// Why `--base-coverage` selected the mutant.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    selection_reason: Option<Reason>,
 }
 
 /// The fallback mutants with one reason that were tested the classic way.
@@ -583,6 +593,7 @@ impl Report {
                 reason,
                 blame: blame.to_vec(),
                 proven_unviable: proven_unviable(reason, blame),
+                selection_reason: self.selection_reasons.get(&m.name(true)).cloned(),
             })
             .collect();
         self.proven_unviable = self
@@ -674,7 +685,8 @@ fn fallback_time_by_reason(
 /// can't be embedded.
 ///
 /// `removed_env` is what the build dirs remove from cargo-mutants' environment, as
-/// `main` reported it. It goes into `schemata.json`.
+/// `main` reported it. It goes into `schemata.json`, as does `scope`, what
+/// `--base-coverage` selected and why.
 pub(crate) fn test_mutants(
     mut mutants: Vec<Mutant>,
     workspace: &Workspace,
@@ -682,6 +694,7 @@ pub(crate) fn test_mutants(
     options: &Options,
     console: &Console,
     removed_env: BTreeMap<String, String>,
+    scope: Option<&ScopeRecord>,
 ) -> Result<LabOutcome> {
     let start_time = Instant::now();
     if let Some(option) = unsupported_option(options) {
@@ -729,6 +742,8 @@ pub(crate) fn test_mutants(
         mutants: mutants.len(),
         jobs: options.jobs.unwrap_or(1),
         removed_env,
+        scope: scope.map(ScopeRecord::report),
+        selection_reasons: scope.map(|scope| scope.reasons.clone()).unwrap_or_default(),
         ..Report::default()
     };
     let tests_for_mutant = TestsForMutant::new(options, workspace);
@@ -1116,6 +1131,8 @@ pub(crate) fn test_mutants(
             false
         }
         (Some(_), Some(_), TestSelection::Coverage) => true,
+        // The scoped run's plans need coverage, whatever it costs.
+        (Some(_), Some(_), TestSelection::Auto) if options.base_coverage.is_some() => true,
         (Some(_), Some(_), TestSelection::Auto) => {
             let decision = decide(cost_inputs(
                 &report,
@@ -1213,7 +1230,10 @@ pub(crate) fn test_mutants(
         &known_tests,
     )? {
         match tested {
-            Tested::Recorded(test) => report.mutant_tests.push(*test),
+            Tested::Recorded(mut test) => {
+                test.selection_reason = report.selection_reasons.get(&test.name).cloned();
+                report.mutant_tests.push(*test);
+            }
             Tested::NeedsClassic(id, reason) => {
                 embedded_plans.remove(&id);
                 embedding.fall_back(id, reason);
@@ -1798,7 +1818,7 @@ fn plan_packages(workspace: &Workspace, mutants: &[Mutant]) -> Result<PackagePla
 /// This uses the dependencies declared by workspace packages, since the metadata is
 /// read without the resolved graph; a workspace package can't be reached through a
 /// package from outside the workspace.
-fn compile_time_packages(metadata: &cargo_metadata::Metadata) -> HashSet<String> {
+pub(crate) fn compile_time_packages(metadata: &cargo_metadata::Metadata) -> HashSet<String> {
     let packages: HashMap<&str, &cargo_metadata::Package> = metadata
         .workspace_packages()
         .into_iter()
@@ -1887,7 +1907,7 @@ fn unmutated_tree(workspace: &Workspace, build_dir: &Utf8Path) -> Result<Tree> {
 
 /// Read the Rust source files under `dir`, skipping hidden and `target` directories,
 /// returning their paths relative to `root`, with `/` separators, and their text.
-fn rust_sources(dir: &Utf8Path, root: &Utf8Path) -> Result<Vec<(String, String)>> {
+pub(crate) fn rust_sources(dir: &Utf8Path, root: &Utf8Path) -> Result<Vec<(String, String)>> {
     let mut sources = Vec::new();
     let walk = ignore::WalkBuilder::new(dir)
         .standard_filters(false)

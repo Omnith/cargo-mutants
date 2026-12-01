@@ -1,0 +1,13 @@
+# A workspace for `--base-coverage`, which selects the mutants a diff can affect from a
+# coverage map of an earlier run.
+#
+# `app` calls `util` across packages. In `app`, `pack`'s test reaches `kind` in another
+# file, so a change to `pack` selects `kind`'s mutants. `add` has one test, so dropping
+# that test's call and assertion leaves `add`'s mutants missed. `LIMIT` is a const whose
+# mutants each take their own build, and only `tests/zz_limit.rs` catches them.
+# `breaks_when_asked` fails when `COVERAGE_SCOPE_BREAK` is set, and it runs before
+# `zz_limit`, because the library's unit tests run first. `greeting` reads a text file.
+
+[workspace]
+members = ["app", "util"]
+resolver = "2"
