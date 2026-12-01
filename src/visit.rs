@@ -888,10 +888,12 @@ impl<'ast> Visit<'ast> for DiscoveryVisitor<'_> {
         }
 
         self.in_exclude_re_scope(&i.attrs, |v| {
+            // A guarded `_ if cond` arm is not a catch-all: deleting another arm leaves
+            // the match non-exhaustive, so the mutant fails to compile.
             let has_catchall = i
                 .arms
                 .iter()
-                .any(|arm| matches!(arm.pat, syn::Pat::Wild(_)));
+                .any(|arm| matches!(arm.pat, syn::Pat::Wild(_)) && arm.guard.is_none());
             if has_catchall {
                 // Successively delete each of the match arms, allowing them to hit the catch-all arm,
                 // which will often be a viable mutant.
@@ -916,7 +918,7 @@ impl<'ast> Visit<'ast> for DiscoveryVisitor<'_> {
                     );
                 }
             } else {
-                trace!("match has no `_` pattern");
+                trace!("match has no unguarded `_` pattern");
             }
 
             i.arms
@@ -1841,6 +1843,69 @@ mod test {
                 "src/main.rs:4:9: delete match arm X::A in main",
                 "src/main.rs:3:17: replace match guard foo() with true in main",
                 "src/main.rs:3:17: replace match guard foo() with false in main",
+            ]
+        );
+    }
+
+    /// A guarded `_ if cond` arm does not make the match exhaustive, so deleting any
+    /// other arm fails to compile with E0004.
+    #[test]
+    fn guarded_wildcard_is_not_a_fallback_for_deleting_arms() {
+        let options = Options::default();
+        let mutants = mutate_source_str(
+            indoc! {"
+                fn main() {
+                    match x {
+                        X::A => {},
+                        _ if lost => {},
+                        X::B => {},
+                    }
+                }
+            "},
+            &options,
+        )
+        .unwrap();
+        assert_eq!(
+            mutants
+                .iter()
+                .filter(|m| matches!(m.genre, Genre::MatchArmGuard | Genre::MatchArm))
+                .map(|m| m.name(true))
+                .collect_vec(),
+            [
+                "src/main.rs:4:14: replace match guard lost with true in main",
+                "src/main.rs:4:14: replace match guard lost with false in main",
+            ]
+        );
+    }
+
+    /// An unguarded `_` beside a guarded one is still a catch-all, so the other arms
+    /// are deleted.
+    #[test]
+    fn unguarded_wildcard_beside_a_guarded_one_is_a_fallback_for_deleting_arms() {
+        let options = Options::default();
+        let mutants = mutate_source_str(
+            indoc! {"
+                fn main() {
+                    match x {
+                        X::A => {},
+                        _ if lost => {},
+                        X::B => {},
+                        _ => {},
+                    }
+                }
+            "},
+            &options,
+        )
+        .unwrap();
+        assert_eq!(
+            mutants
+                .iter()
+                .filter(|m| m.genre == Genre::MatchArm)
+                .map(|m| m.name(true))
+                .collect_vec(),
+            [
+                "src/main.rs:3:9: delete match arm X::A in main",
+                "src/main.rs:5:9: delete match arm X::B in main",
             ]
         );
     }
