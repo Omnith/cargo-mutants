@@ -608,6 +608,13 @@ Batch A's count could not hold. Task 15 adds the flag to this test.
 crate's `#![warn(clippy::pedantic)]` overrides a command-line `-A`. Batch A's own code adds no clippy
 error.
 
+**Departure, Batch B: one mechanical commit before Task 3 fixes it.** The orchestrator approved it.
+`Satisfy clippy 1.100's assert_is_empty and drop a stale expectation` rewrites each of the 17 sites
+as clippy suggests, `assert_eq!(x, [] as [T; 0])` or `assert_ne!`, and removes the unfulfilled
+`#[expect(clippy::float_cmp)]`. Clippy's suggestion does not compile at three sites, which gain the
+element type. Nothing else changed. Its gate: clippy clean, and the whole suite at 678 passed, 3
+skipped, 0 `SKIPPED`.
+
 - [x] **Step 5: watch them pass.** Same command. Expected: 6 passed. Batch A: 7 passed, with the
   added test below.
 
@@ -629,7 +636,7 @@ git commit -m 'Add the coverage map type, with a version a reader checks first' 
 **Files:** create `src/scope/mod.rs` (declare the submodules as they are written), `src/scope/tree.rs`,
 `src/scope/test_util.rs`. Modify `src/main.rs` (`mod scope;`).
 
-- [ ] **Step 1: write the interface.**
+- [x] **Step 1: write the interface.**
 
 ```rust
 //! Select the mutants a diff can affect, from a coverage map of an earlier run.
@@ -708,7 +715,7 @@ pub(crate) fn try_tree(files: &[(&str, &str)]) -> Result<Tree, FullInput>
 pub(crate) fn set<const N: usize>(items: [&str; N]) -> BTreeSet<String>
 ```
 
-- [ ] **Step 2: write the failing tests** in `tree.rs`'s `mod test`.
+- [x] **Step 2: write the failing tests** in `tree.rs`'s `mod test`.
 
 ```rust
 #[test]
@@ -837,10 +844,10 @@ where a `mod` resolves. `src/nested.rs`'s `mod leaf;` is `src/nested/leaf.rs`, n
 `src/leaf.rs` beside it, which is rbp's `src/api.rs` and `src/api/delivery.rs` layout. An inline
 `mod outer { mod deep; }` adds `outer/`.
 
-- [ ] **Step 3: watch them fail.** `cargo nextest run --all-features -E 'test(/scope::tree::/)'`.
+- [x] **Step 3: watch them fail.** `cargo nextest run --all-features -E 'test(/scope::tree::/)'`.
   Expected count once they compile: 3.
 
-- [ ] **Step 4: implement** in `tree.rs`. Private fields. A `syn::visit::Visit` over each file
+- [x] **Step 4: implement** in `tree.rs`. Private fields. A `syn::visit::Visit` over each file
   that keeps a namespace stack: a `mod` pushes its name, an `impl` pushes `Type` or
   `<Type as Trait>` (the last path segment of each, generics dropped), a `trait` pushes its name,
   a function pushes its name. Every `fn` with a body is a function, trait defaults included. A
@@ -859,9 +866,22 @@ where a `mod` resolves. `src/nested.rs`'s `mod leaf;` is `src/nested/leaf.rs`, n
   - Span positions come from `proc-macro2`'s `span-locations`, already a feature
     (`Cargo.toml`).
 
-- [ ] **Step 5: watch them pass.** Same command. Expected: 3 passed.
+**Departures, Batch B, Task 3.** Batch B saw RED as `left: []` in all three tests against a stub
+`parse` that indexed nothing.
 
-- [ ] **Step 6: commit.**
+| Departure | Why |
+|---|---|
+| `visit.rs`'s `find_path_attribute` is `pub(crate)`, and the tree reads `#[path]` with it. An absolute `#[path]` is skipped, as the mutation visitor skips it | one rule for what a `#[path]` may name. The walk itself is not shared |
+| A file loaded by `#[path]` declares its child modules beside it, as a `mod.rs` does | the plan said `#[path]` resolves as `rustc` resolves it, and `rustc` gives such a file directory ownership |
+| A file only `also` names is indexed with `crate_path: None`, and its `mod` and `include!` items are not followed | no crate root reaches what it reaches |
+| `include!` inside an inline module joins that module, and is read relative to the declaring file | `include!` is relative to its file, whatever module it is in |
+| `#[expect(dead_code)]` on `mod scope` in `main.rs`, and on `test_util::set` | nothing outside the tests reads the tree before Task 4. `set` has no user before the resolution tests |
+| `test_util::tree` names a build script's crate `build_script_build` | Cargo's target name for it, with `-` as `_` |
+| Probe: resolving a child `mod` beside its declaring file fails the third test with `("src/leaf.rs", "wrong")`. Reversed by an edit | the step's corrected rule has a guard |
+
+- [x] **Step 5: watch them pass.** Same command. Expected: 3 passed.
+
+- [x] **Step 6: commit.**
 
 ```
 cargo fmt --all && cargo clippy --all-targets --all-features -- -D warnings

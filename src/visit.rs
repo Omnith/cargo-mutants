@@ -1294,7 +1294,9 @@ fn collect_exclude_re_from_cfg_attr(
 ///
 /// # Errors
 /// Returns an error if the path attribute contains a dubious path (leading `/`)
-fn find_path_attribute(attrs: &[Attribute]) -> std::result::Result<Option<Utf8PathBuf>, String> {
+pub(crate) fn find_path_attribute(
+    attrs: &[Attribute],
+) -> std::result::Result<Option<Utf8PathBuf>, String> {
     attrs
         .iter()
         .find_map(|attr| match &attr.meta {

@@ -36,6 +36,11 @@ mod pretty;
 mod process;
 mod scenario;
 mod schemata;
+#[expect(
+    dead_code,
+    reason = "unused until a run writes the map and `--base-coverage` reads it"
+)]
+mod scope;
 mod shard;
 mod source;
 mod span;
