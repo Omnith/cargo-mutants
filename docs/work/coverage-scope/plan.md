@@ -1986,8 +1986,10 @@ git add src/scope/resolve.rs
 git commit -m 'Resolve changed lines to the functions whose tests they mark' -- src/scope/resolve.rs src/scope/mod.rs src/scope/tree.rs src/scope/test_util.rs
 ```
 
-- [ ] **Batch C end:** `df -h /System/Volumes/Data`, then the whole suite. Report counts and each
-  RED line.
+- [x] **Batch C end:** `df -h /System/Volumes/Data`, then the whole suite. Report counts and each
+  RED line. Batch C, at `2c5686f`, with 16 GiB free: 704 passed, 3 skipped (`#[ignore]`d), 0 failed,
+  `SKIPPED` 0. That is Batch B's 687 and the batch's 17 new tests: the carried map test, 5 in
+  `scope::diff`, 1 in `scope::lines` and 10 in `scope::resolve`.
 
 ---
 
