@@ -138,7 +138,7 @@ already shows is not this item's. Say so in the report rather than fixing it.
 | `tests/main.rs` | the integration tests and their helpers |
 | `.config/nextest.toml` | the `coverage_scope_` prefix shows its `SKIPPED` output |
 | `NEWS.md`, `book/src/coverage-scope.md`, `book/src/SUMMARY.md`, `book/src/in-diff.md`, `Cargo.toml`, `Cargo.lock` | docs and version |
-| `docs/work/coverage-scope/design.md` | Measured 18 from the `rust-src` probe and 19 from step (d)'s. Any further fact execution finds |
+| `docs/work/coverage-scope/design.md` | Measured 19 from the `rust-src` probe and 20 from step (d)'s. Any further fact execution finds |
 | `docs/work/coverage-scope/impl.md` | new, Batch I |
 
 ---
@@ -194,7 +194,7 @@ library is absent, record that. Absent is the behaviour Task 11's second test co
 only that the directory exists and that three names are in it.** The ratio says how much of the
 caller rule the component buys.
 
-- [ ] **Step 4: record design Measured 18** in `design.md` → `## Measured`, dated, with the
+- [ ] **Step 4: record design Measured 19** in `design.md` → `## Measured`, dated, with the
   commands and their output, then commit:
 
 ```
@@ -2250,6 +2250,37 @@ fn a_derive_replaced_by_a_manual_impl_marks_what_names_the_type() {
     );
     assert_eq!(resolution.why("src/lib.rs: show"), ["derived P"]);
 }
+
+#[test]
+fn a_test_that_assigns_an_unturbofished_deserialize_into_a_field_is_marked() {
+    let base = indoc! {"
+        #[derive(Debug, Clone, PartialEq)]
+        pub struct Org {
+            pub name: String,
+        }
+        #[cfg(test)]
+        mod tests {
+            fn fixture<T: Default>() -> T { T::default() }
+            #[test]
+            fn a_parsed_org_lands_in_place() {
+                let mut u = fixture();
+                u.orgs[0] = serde_json::from_str(\"{}\").unwrap();
+            }
+            #[test]
+            fn unrelated() { assert_eq!(1, 1); }
+        }
+    "};
+    let head = base.replace("pub name: String,", "pub name: Option<String>,");
+    let resolution = resolved(&[("src/lib.rs", base)], &[("src/lib.rs", &head)]);
+    assert_eq!(
+        resolution.marked(),
+        set(["src/lib.rs: tests::a_parsed_org_lands_in_place"])
+    );
+    assert_eq!(
+        resolution.why("src/lib.rs: tests::a_parsed_org_lands_in_place"),
+        ["derived Org"]
+    );
+}
 ```
 
 The first test's five edits are the ways a derived type changes: a field, an inserted field, the
@@ -2261,10 +2292,11 @@ through `Path`'s field, whose `Shared` alias hides it. `Point::is_origin` names 
 and `shared_x` through the static's name. **The test had four edits, and no `self` method or
 `static`, until the adversarial review. That was wrong:** Measured 17's replay counted `self` and an inserted outer
 attribute, so the plan specified a narrower rule than the one measured. The last test is
-displacement shape 4, which this rule now resolves.
+displacement shape 4, which this rule now resolves. The last is the one inference shape the rule
+marks (design, Measured 18): the test names no T\* type and calls no helper that does.
 
-- [ ] **Step 3: watch them fail.** Filter `test(/scope::resolve::/)`. Expected count: 16, of which
-  the 5 new ones fail.
+- [ ] **Step 3: watch them fail.** Filter `test(/scope::resolve::/)`. Expected count: 17, of which
+  the 6 new ones fail.
 
 - [ ] **Step 4: implement.** Doc comment on the entry point in `typename.rs`, verbatim:
 
@@ -2307,8 +2339,12 @@ INTENT:
   of a `T*` enum under a glob `use` of its variants. A function in `impl X` or `impl Trait for X`
   names `X`. One mark per function and type, why `Derived(<type>)`. A `const` or `static` whose
   type or initializer names a `T*` type gets a `Lines` mark over its lines, and joins the names
-  the named-item rule extends through, so every function that names it is marked. This rule
-  replaces the named-item rule for a line of a derived type.
+  the named-item rule extends through, so every function that names it is marked. In a file that
+  names a `T*` type, a test function or test helper holding an assignment whose left side is a
+  field or an indexed field, and whose right side calls a path ending in `from_str`,
+  `from_slice`, `from_value` or `from_reader` with no turbofish, is marked, why `Derived(<type>)`
+  for each `T*` type its file names. This rule replaces the named-item rule for a line of a
+  derived type.
 - **Full inputs.** A changed line holding `derive(` that no parsed item holds is
   `UnattributedDerive`, before the macro rules see it. Any change to an item that carries an
   attribute macro outside `COMPANIONS` is `UnknownGenerator`. An attribute
@@ -2319,7 +2355,7 @@ INTENT:
   (Task 9).
 - Visibility: `pub(crate)` for what `resolve.rs` calls, private for the rest.
 
-- [ ] **Step 5: watch them pass.** Expected: 16 passed.
+- [ ] **Step 5: watch them pass.** Expected: 17 passed.
 
 - [ ] **Step 6: commit.**
 
@@ -2673,7 +2709,7 @@ fn a_new_item_under_a_foreign_glob_marks_the_functions_of_its_module_that_name_i
 
 The design's fourth shape, a derive replaced by a manual impl, is Task 10's last test.
 
-- [ ] **Step 4: watch them pass.** Filter `test(/scope::resolve::/)`. Expected: 22 passed.
+- [ ] **Step 4: watch them pass.** Filter `test(/scope::resolve::/)`. Expected: 23 passed.
 
 - [ ] **Step 5: commit.**
 
@@ -4143,7 +4179,7 @@ decision 17). This task measures it and builds nothing.
   Then repeat the scoped run with its scratch `target/` seeded by hand from the first run's
   `target/mutants/` dependency output, with `--leak-dirs` to find it. Record the three runs, the
   load average after each, and the difference.
-- [ ] **Step 2: record design Measured 19** with the commands and output.
+- [ ] **Step 2: record design Measured 20** with the commands and output.
 - [ ] **Step 3: decide.** It passes when seeding saves at least a quarter of the measured front
   half. Either way, stop. A pass goes to Kane with the measurement as design Open question 4,
   because a cache outside the run is a new configuration key. A fail records that step (d) is not

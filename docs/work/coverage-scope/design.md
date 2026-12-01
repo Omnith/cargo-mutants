@@ -348,7 +348,8 @@ expression-position invocation lies inside its caller's extent. A changed defini
 only through a rule that reads the caller's tokens, because no extent overlaps the definition.
 
 **17. The type-name rule costs less than half the derive fallback over rbp's 25 `core` replays.
-Its derive trigger runs none of them full. The replay models no map lag.** Measured 2026-12-01 by `typename_rule.py`, kept with rbp's notes. It
+Its derive trigger runs none of them full. The replay models no map lag.** Measured 2026-12-01
+by `typename_rule.py`, kept with rbp's notes. It
 replays the derive rules over the 25 runs of rbp's Measured 25. The full run's logs give a lower
 bound on which tests executed a production function:
 
@@ -398,7 +399,7 @@ without naming it. They were not re-run for this entry. Summed from the hunt's s
 |---|---|---|---|
 | `alias` | a `type` alias whose right side names T\* | 20 | Part 2, rule 1 |
 | `const` | a `const` or `static` whose declared type names T\* | 15 | Part 2, rule 3 |
-| `infer` | a function that deserializes with no turbofish, in a file that names T\*, and names none itself | 65 | not detected. Open question 6 |
+| `infer` | a function that deserializes with no turbofish, in a file that names T\*, and names none itself | 65 | the field-assignment shape: Part 2, rule 3. The rest stays unmarked, with 0 residual tests (Measured 18) |
 | `entity` | a `sea-orm` entity, whose generated companions code names instead | 8 | Part 2, rule 4 |
 | `rename` | a `use … as` rename of a T\* type | 4 | Part 2, aliases |
 | `flatten` | a `#[serde(flatten)]` field of a T\* type | 2 | covered: the field's type is walked, so its holder joins T\* |
@@ -409,6 +410,47 @@ four of them had no stated disposal.
 
 Selection width came from test fixtures that bundle the changed type, such as rbp's `Rig`,
 `Harness` and in-memory adapters. It did not come from types that many functions name.
+
+**18. Inference into a derived type leaves no residual test over rbp's 120 merges. Marking every
+inference site costs a quarter more worker time, and makes #516 4.9 times longer.** Measured
+2026-12-01 by four scripts kept with rbp's notes, over the 193 `infer` hits of Measured 17's hunt:
+
+```
+$ cd jast-platform && O=$NOTES/caller-rule-2026-12-01
+$ python3 -I $NOTES/scripts/infer_sites.py $O/infer-sites.json $O/typename-hunt-*.txt | tail -1
+hits 193; distinct (path, fn) 23; context groups 29
+$ python3 -I $NOTES/scripts/infer_hole.py $NOTES $O/infer-hole-<n>.json $O/typename-hunt-*.txt   # four chunks, n = 0 to 3
+$ python3 -I $NOTES/scripts/infer_summary.py $O/infer-hole-*.json
+merge-package rows 66 (65 merges); hits 193; core rows 60
+hits by target kind: {'value': 52, 'nonserde': 34, 'named': 35, 'param': 30, 'field': 6, 'generic': 36}
+unresolved target evidence: 0
+hits with a residual test: 0; residual (merge, test) pairs 0; distinct tests 0; lost (merge, mutant) pairs 0; distinct mutants 0
+$ python3 -I $NOTES/scripts/infer_cost.py $NOTES $O $O/infer-cost.json | tail -4
+full invocation: 4458 mutants, 5310 s
+(Tr) over 25 runs: selected median 1023, sum 27405, max 2423; worker seconds median 1618, sum 37343, max 3354
+(TrI) over 25 runs: selected median 1432, sum 35623, max 3020; worker seconds median 1914, sum 46930, max 4123
+added by the extension: mutants median 162, sum 8218; worker seconds median 153, sum 9587; runs where it adds any: 16 of 25
+$ grep '^#516' $O/infer-cost.txt
+#516 (first-parent, in-diff) (iii-Tr)   654   493s | (iii-Tr+infer)  1800  2417s | added  1146 mutants  1924s | fns +172 tests + 339
+```
+
+The produced types were `serde_json::Value`, a `from_str` that is not serde's, a type the function
+spells, a generic `DeserializeOwned` helper whose every caller spells the type or fills a
+container literal, a `Build::new` parameter that container closure covers, and a field assignment.
+(TrI) marks every function holding a deserialize, `.parse(`, `.into(`, `.collect(` or
+`::default(` call with no turbofish, in a file that names T\*.
+
+**One real shape exists: a test assigns an unturbofished deserialize into a field.** rbp's
+`domain/portal.rs` at `1cfa491d^1:819`, in
+`the_profile_names_each_app_of_the_acting_org_and_a_bad_name_is_no_name`:
+
+```
+    let mut u = sample_user();
+    u.organisations[0] = serde_json::from_str(&format!(
+```
+
+It is covered today only because the helper `sample_user() -> PortalUser` names a T\* type.
+Part 2's rule 3 marks the shape itself.
 
 ### rbp's citations of this fork at `16fb08b`
 
@@ -645,8 +687,11 @@ outer attribute (Measured 17).
    `use` of a T\* enum's variants makes each variant a name of that enum in its module. A `const`
    or `static` whose declared type or initializer names a T\* type is marked by extent, so a
    closure in a `LazyLock` initializer is found. A function that names that `const` or `static`
-   is marked too. 90 of the 7,629 functions in Measured 17 named T\* only inside a macro's
-   arguments. The tests that executed a marked function at C select their plans' mutants. **This
+   is marked too. A test function or test helper is marked when it holds an assignment
+   `x.f = …` or `x.f[…] = …` whose right side calls a path ending in `from_str`, `from_slice`,
+   `from_value` or `from_reader` with no turbofish, and its file names a T\* type (Kane,
+   2026-12-02, Measured 18). A plain `let v: Ty = from_str(…)` is already marked by its name. 90
+   of the 7,629 functions in Measured 17 named T\* only inside a macro's arguments. The tests that executed a marked function at C select their plans' mutants. **This
    rule read only a function's own tokens, and no `const` or `static`. That was wrong:** a
    `&self` method that names nothing else is reached through its impl, which the replay counted,
    and a `static` initializer is not a function.
@@ -674,8 +719,11 @@ outer attribute (Measured 17).
    can generate types from the fields, so a field change reaches them too. rbp's only
    multi-segment attribute on a type is `sea_orm::model`, which the table holds.
 
-**Not detected:** a function that deserializes into a T\* type by inference, with no turbofish
-and no name of the type in its own tokens (Measured 17's `infer` category, Open question 6).
+**Not detected, by choice:** inference through an unturbofished `into`, `collect`, `default`,
+`parse` or a field chain, other than the deserialize assignment rule 3 marks. Measured 18 found 0
+residual tests and 0 lost mutants over all 193 `infer` hits. Marking every such site costs +26%
+worker seconds, and makes #516 4.9 times longer. **Re-entry criterion:** a demonstrated missed
+killer of that shape.
 
 Shape 4 of the displacement, a derive replaced by a manual impl, resolves through this rule.
 Removing the derive is a change to the item. The type-name rule replaces the named-item rule for a
@@ -800,7 +848,7 @@ when it is false, such as no `rust-src` at a named path), and `front_half`: whic
    `llvm-tools` say `SKIPPED` without it. They fail in CI.
 2. Measured 15 and 16 record the derive and `macro_rules!` probes. `PROBED` holds Measured 16's
    result, and its doc cites the entry. Production reads `PROBED`. Every branch is tested through
-   an injected `Probed`. Measured 18 records the `rust-src` probe, and both of its behaviours are
+   an injected `Probed`. Measured 19 records the `rust-src` probe, and both of its behaviours are
    tested through an injected sysroot.
 3. `cargo fmt --all --check`, `cargo clippy --all-targets --all-features -- -D warnings`,
    `cargo +1.88 check --all-targets` and `cargo nextest run --all-features` pass.
@@ -821,7 +869,7 @@ gate times, run in its item against the pinned rev.
 | Folding struct-field and `impl Trait` fallback mutants into the schema | rbp's Out of scope and its Open question 6 | `jast-platform` measures its gain after this item |
 | A consumer's triggers, map transport and per-invocation decision | rbp decisions 6, 7, 9 and 10 are `jast-platform`'s | never in this fork |
 | A new by-value method beside an `&self` one, an impl for `&T` or a smart pointer, and dispatch from outside the workspace | rbp decision 2's residual risk. They are not detected. A new `Drop` impl for an existing type runs full | a full run on the main branch that finds a survivor one of them caused |
-| A function that deserializes into a T\* type by inference, naming none | Measured 17's hunt found the shape in 65 of 97 merge-package rows. No rule marks it (Open question 6) | a survivor it caused, or Kane's answer to Open question 6 |
+| Inference into a T\* type through `into`, `collect`, `default`, `parse` or a field chain, naming none | 0 residual tests over 193 hits, and +26% worker seconds to mark (Measured 18). Kane, 2026-12-02 | a demonstrated missed killer of that shape |
 | A derive outside the companion table that generates a type, such as `strum`'s `EnumIter`, which defines `<Name>Iter` | the rule treats such a derive as one that generates impls only (Open question 5) | a consumer that names such a type, or a survivor it caused |
 | A cross-version map | the map records the version. Another version runs full | a consumer that cannot afford a full run after each fork bump |
 
@@ -846,12 +894,10 @@ gate times, run in its item against the pinned rev.
    because `serde`'s and `thiserror`'s derives are outside it. **Recommendation:** keep the
    assumption. Add a derive to the table when a consumer uses one that generates a type.
 
-6. **Inference into a derived type.** A function such as `fn send(…) { let body = from_slice(&b)?;
-   handle(body) }` names no T\* type, so the rule does not mark it. A test that fails before
-   `handle` runs reached the derived `Deserialize` and nothing marked. Measured 17's hunt found the
-   shape in 65 of 97 merge-package rows, and its replay did not count it. **Recommendation:**
-   measure what marking every function that calls a deserializing entry point with no turbofish,
-   in a file that names T\*, adds over the 25 replays. Decide on that number.
+6. **Inference into a derived type. Answered by Kane on 2026-12-02:** record the hole, and add the
+   narrow rule for a deserialize assigned into a field (Part 2, rule 3; Measured 18). The other
+   inference shapes stay unmarked. **This question recommended measuring the wholesale rule
+   before deciding.** It was measured: 0 residual tests, at +26% worker seconds.
 
 ## Dependencies
 
