@@ -18,9 +18,17 @@ use crate::visit::find_path_attribute;
 /// no root reaches is not code, such as a test fixture.
 #[derive(Debug)]
 pub(crate) struct Tree {
-    /// Every indexed file, with its functions ordered by first line, then path.
-    files: BTreeMap<Utf8PathBuf, Vec<FnItem>>,
+    /// Every indexed file, with its text and its functions ordered by first line, then
+    /// path.
+    files: BTreeMap<Utf8PathBuf, IndexedFile>,
     crates: Vec<CrateRoot>,
+}
+
+/// One indexed file.
+#[derive(Debug)]
+struct IndexedFile {
+    text: String,
+    functions: Vec<FnItem>,
 }
 
 /// A crate root, from a target of a package's manifest.
@@ -61,7 +69,7 @@ impl Tree {
         crates: &[CrateRoot],
         also: &BTreeSet<Utf8PathBuf>,
     ) -> Result<Tree, FullInput> {
-        let texts: BTreeMap<Utf8PathBuf, String> = sources.into_iter().collect();
+        let mut texts: BTreeMap<Utf8PathBuf, String> = sources.into_iter().collect();
         let mut files = BTreeMap::new();
         let mut queue: VecDeque<Reach> = crates
             .iter()
@@ -102,6 +110,15 @@ impl Tree {
             }
             files.insert(reach.file, functions);
         }
+        // Take each indexed file's text only once the walk, which looks files up by
+        // path, is done.
+        let files = files
+            .into_iter()
+            .map(|(file, functions)| {
+                let text = texts.remove(&file).expect("an indexed file has a text");
+                (file, IndexedFile { text, functions })
+            })
+            .collect();
         Ok(Tree {
             files,
             crates: crates.to_vec(),
@@ -115,7 +132,31 @@ impl Tree {
 
     /// Every function, ordered by file, then first line, then path.
     pub(crate) fn functions(&self) -> impl Iterator<Item = &FnItem> {
-        self.files.values().flatten()
+        self.files.values().flat_map(|file| &file.functions)
+    }
+
+    /// Every indexed file, with its text, ordered by path.
+    pub(crate) fn files(&self) -> impl Iterator<Item = (&Utf8Path, &str)> {
+        self.files
+            .iter()
+            .map(|(path, file)| (path.as_path(), file.text.as_str()))
+    }
+
+    /// The innermost function of `file` whose lines hold `line`, from 1.
+    pub(crate) fn function_at(&self, file: &Utf8Path, line: usize) -> Option<&FnItem> {
+        self.files
+            .get(file)?
+            .functions
+            .iter()
+            .filter(|function| function.lines.contains(&line))
+            // Of two on the same lines, such as a function and one nested on its
+            // line, the nested one has the longer path.
+            .min_by_key(|function| {
+                (
+                    function.lines.end() - function.lines.start(),
+                    std::cmp::Reverse(function.path.len()),
+                )
+            })
     }
 
     /// The package directory of the crate root with the longest prefix of `file`.

@@ -30,10 +30,7 @@ pub(crate) mod collect;
 pub(crate) mod decision;
 mod listing;
 pub(crate) mod llvm;
-#[expect(
-    dead_code,
-    reason = "unused until a run writes the map and `--base-coverage` reads it"
-)]
+#[expect(dead_code, reason = "unused until `--base-coverage` reads the map")]
 pub(crate) mod map;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -259,6 +256,9 @@ pub(crate) struct SelectionCoverage {
     extents: HashMap<Utf8PathBuf, Vec<(Span, FunctionId)>>,
     /// For each function, the indexes of the tests that execute it.
     tests_by_function: Vec<Vec<u32>>,
+    /// For each function, its mangled name and the extent of its code in each file,
+    /// ordered by file.
+    functions: Vec<(String, Vec<(Utf8PathBuf, Span)>)>,
     /// Number of doctests in the selection.
     doctests: usize,
     /// Names of the executed functions that are not in the mapping, sorted.
@@ -278,10 +278,12 @@ impl SelectionCoverage {
     ) -> SelectionCoverage {
         let mut ids_by_name: HashMap<&str, Vec<FunctionId>> = HashMap::new();
         let mut extents: HashMap<Utf8PathBuf, Vec<(Span, FunctionId)>> = HashMap::new();
+        let mut function_extents = Vec::with_capacity(functions.len());
         for (id, function) in functions.iter().enumerate() {
             ids_by_name.entry(&function.name).or_default().push(id);
             let by_file = function.regions.iter().into_group_map_by(|(file, _)| file);
-            for (file, regions) in by_file {
+            let mut own_extents = Vec::new();
+            for (file, regions) in by_file.into_iter().sorted_by_key(|(file, _)| *file) {
                 let start = regions
                     .iter()
                     .map(|(_, r)| r.start)
@@ -295,8 +297,10 @@ impl SelectionCoverage {
                         .entry(file.clone())
                         .or_default()
                         .push((Span { start, end }, id));
+                    own_extents.push((file.clone(), Span { start, end }));
                 }
             }
+            function_extents.push((function.name.clone(), own_extents));
         }
         // The functions with each name, or none if the name isn't in the mapping.
         let mut functions_by_name: Vec<&[FunctionId]> = vec![&[]; names.len()];
@@ -335,6 +339,7 @@ impl SelectionCoverage {
             tests,
             extents,
             tests_by_function,
+            functions: function_extents,
             doctests,
             unattributed_functions,
             unobserved_files: UnobservedFiles::FullSuite,
@@ -354,6 +359,18 @@ impl SelectionCoverage {
 
     pub(crate) fn unattributed_functions(&self) -> &[String] {
         &self.unattributed_functions
+    }
+
+    /// Each instrumented function: its mangled name, the extent of its code in each
+    /// file, ordered by file, and the indexes into [`Self::tests`] of the tests that
+    /// executed it.
+    pub(crate) fn functions(
+        &self,
+    ) -> impl Iterator<Item = (&str, &[(Utf8PathBuf, Span)], &[u32])> + '_ {
+        self.functions
+            .iter()
+            .zip(&self.tests_by_function)
+            .map(|((name, extents), tests)| (name.as_str(), extents.as_slice(), tests.as_slice()))
     }
 
     /// Decide how to test a mutant of `span` in `file`, relative to the tree root.
@@ -453,44 +470,50 @@ pub(crate) fn tree_roots(root: &Utf8Path) -> Vec<Utf8PathBuf> {
 /// one named by `b_roots` (see [`tree_roots`]), ran the same test binaries in the
 /// same order, so that command indexes in one refer to the same tests in the other.
 ///
-/// Binaries are compared by package directory relative to the tree's root, and by
-/// file name without the hash.
+/// Binaries are compared by [`binary_identity`].
 pub(crate) fn same_test_binaries(
     a: &[ReplayCommand],
     a_roots: &[Utf8PathBuf],
     b: &[ReplayCommand],
     b_roots: &[Utf8PathBuf],
 ) -> bool {
-    fn identity<'c>(
-        command: &'c ReplayCommand,
-        roots: &[Utf8PathBuf],
-    ) -> (Option<&'c str>, &'c str) {
-        let manifest_dir = command
-            .env
-            .iter()
-            .find(|(key, _)| key == "CARGO_MANIFEST_DIR")
-            .map(|(_, value)| {
-                roots
-                    .iter()
-                    .find_map(|root| Utf8Path::new(value).strip_prefix(root).ok())
-                    .map_or(value.as_str(), Utf8Path::as_str)
-            });
-        let file_name = Utf8Path::new(&command.argv[0])
-            .file_name()
-            .unwrap_or_default();
-        let target = if runs_doctests(command) {
-            "rustdoc"
-        } else {
-            file_name
-                .rsplit_once('-')
-                .map_or(file_name, |(name, _hash)| name)
-        };
-        (manifest_dir, target)
-    }
     a.len() == b.len()
         && a.iter()
             .zip(b)
-            .all(|(a, b)| identity(a, a_roots) == identity(b, b_roots))
+            .all(|(a, b)| binary_identity(a, a_roots) == binary_identity(b, b_roots))
+}
+
+/// What identifies a test binary across builds and trees: its package directory
+/// relative to the root of the tree named by `roots` (see [`tree_roots`]), if the
+/// command names one, and its file name without the hash, or `rustdoc` for doctests.
+pub(crate) fn binary_identity<'c>(
+    command: &'c ReplayCommand,
+    roots: &[Utf8PathBuf],
+) -> (Option<&'c str>, &'c str) {
+    let manifest_dir = command
+        .env
+        .iter()
+        .find(|(key, _)| key == "CARGO_MANIFEST_DIR")
+        .map(|(_, value)| {
+            roots
+                .iter()
+                .find_map(|root| Utf8Path::new(value).strip_prefix(root).ok())
+                .map_or(value.as_str(), Utf8Path::as_str)
+        });
+    let target = if runs_doctests(command) {
+        "rustdoc"
+    } else {
+        binary_target(&command.argv[0])
+    };
+    (manifest_dir, target)
+}
+
+/// A test binary's file name without the hash cargo adds, from its path.
+pub(crate) fn binary_target(program: &str) -> &str {
+    let file_name = Utf8Path::new(program).file_name().unwrap_or_default();
+    file_name
+        .rsplit_once('-')
+        .map_or(file_name, |(name, _hash)| name)
 }
 
 /// True if the command runs doctests.

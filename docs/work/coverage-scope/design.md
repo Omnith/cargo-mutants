@@ -508,6 +508,35 @@ function names, because the script reads every `fn`.
 is not the component installed. The scan reads the sysroot path, so `jast-platform` runs Steps 1
 to 3 again on its gate machine after it installs the component.
 
+**20. A verbose `cargo test` log prints no test binary's source path. Cargo's JSON artifact
+messages carry it, for a fresh binary too.** Measured 2026-12-02 on cargo 1.100.1, in a scratch copy
+of `testdata/schemata`. The baseline and the coverage listing run `cargo test --verbose`. Verbose
+cargo prints each test binary's command, and only concise cargo prints `Running unittests <path>`:
+
+```
+$ cargo test --verbose 2>&1 | grep -E 'Running|Doc-tests' | cut -c1-90
+     Running `rustc --crate-name cargo_mutants_testdata_schemata --edition=2024 src/lib.rs
+     Running `rustc --crate-name cargo_mutants_testdata_schemata --edition=2024 src/lib.rs
+     Running `rustc --crate-name ignored_only --edition=2024 tests/ignored_only.rs --error-f
+     Running `/…/target/debug/build/cargo-mutants-testdata-schemata/b17813f2b28db5e9/out/carg
+     Running `/…/target/debug/build/cargo-mutants-testdata-schemata/958415ecdc768db3/out/igno
+   Doc-tests cargo_mutants_testdata_schemata
+```
+
+The `rustc` lines name the source, but a fresh crate prints none. Both runs also pass
+`--message-format=json`, and each test artifact message names the executable and the target's
+source, with `"fresh": true` as well:
+
+```
+$ cargo test --no-run --message-format=json | <print fresh, target, kind, src_path, executable>
+True ignored_only ['test'] /…/schemata/tests/ignored_only.rs ignored_only-958415ecdc768db3
+True cargo_mutants_testdata_schemata ['lib'] /…/schemata/src/lib.rs cargo_mutants_testdata_schemata-b17813f2b28db5e9
+```
+
+So a test binary's source path is read from the artifact messages, keyed by the executable's file
+name with its hash. A library's and a binary's unit tests share a name and differ in hash.
+`replay::test_binary_sources` reads it.
+
 ### rbp's citations of this fork at `16fb08b`
 
 Every other citation in rbp's design resolves at `16fb08b`. These do not:
@@ -596,9 +625,11 @@ relative to the workspace root. `--config` is dropped, because `config_hash` cov
 between installs, so every map would have run full.
 
 **A test is identified by four things.** They are its package directory, its binary's file name
-without the hash, the source path cargo printed when it ran that binary, and its name. **The
-source path was missing.** A library and a binary of one package build test binaries with one file
-name, and both can hold `tests::it_works` (the plan review's `twin` probe crate).
+without the hash, the source path of the binary's target, and its name. **The source path was
+missing.** A library and a binary of one package build test binaries with one file name, and both
+can hold `tests::it_works` (the plan review's `twin` probe crate). **This said the source path is
+the one cargo printed when it ran the binary. That was wrong:** a verbose run prints no such line.
+The path comes from cargo's JSON artifact messages (Measured 20).
 
 **Each selection records whether its coverage is complete.** It is complete when it ran no doctest,
 no test lacked a profile (`NoProfile`), no mutant's file went unobserved (`FileNotObserved`), and

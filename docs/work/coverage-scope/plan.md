@@ -142,7 +142,7 @@ already shows is not this item's. Say so in the report rather than fixing it.
 | `tests/main.rs` | the integration tests and their helpers |
 | `.config/nextest.toml` | the `coverage_scope_` prefix shows its `SKIPPED` output |
 | `NEWS.md`, `book/src/coverage-scope.md`, `book/src/SUMMARY.md`, `book/src/in-diff.md`, `Cargo.toml`, `Cargo.lock` | docs and version |
-| `docs/work/coverage-scope/design.md` | Measured 19 from the `rust-src` probe and 20 from step (d)'s. Any further fact execution finds |
+| `docs/work/coverage-scope/design.md` | Measured 19 from the `rust-src` probe. Measured 20 from Batch B: where a test binary's source path is. Step (d)'s probe takes the next number. Any further fact execution finds. **This row gave 20 to step (d). Batch B used 20 first** |
 | `docs/work/coverage-scope/impl.md` | new, Batch I |
 
 ---
@@ -315,9 +315,10 @@ pub(crate) struct MapTest {
     pub package_dir: Option<String>,
     /// Its test binary's file name without the hash.
     pub target: String,
-    /// The source path cargo printed when it ran the binary, such as `src/lib.rs` or
-    /// `tests/it.rs`. A library's and a binary's unit tests have one binary name, so this
-    /// tells them apart. It also gives the target's kind.
+    /// The source path of the binary's target from its package's directory, as cargo's
+    /// artifact messages give it, such as `src/lib.rs` or `tests/it.rs`. A library's and
+    /// a binary's unit tests have one binary name, so this tells them apart. It also
+    /// gives the target's kind.
     pub source: Option<String>,
     /// Its full name, or `None` for a binary that lists no tests and runs as a whole.
     pub name: Option<String>,
@@ -896,7 +897,7 @@ git commit -m 'Index every function of a tree with syn, excluded modules include
 **Files:** create `build.rs`. Modify `src/schemata/coverage/map.rs` (`build_map`),
 `src/schemata/coverage/mod.rs`, `src/schemata/mod.rs`, `tests/main.rs`, `.config/nextest.toml`.
 
-- [ ] **Step 1: write the failing integration tests** in `tests/main.rs`, in the
+- [x] **Step 1: write the failing integration tests** in `tests/main.rs`, in the
   coverage-based test selection section, after `mutants_by_plan`.
 
 ```rust
@@ -1050,14 +1051,14 @@ fn coverage_scope_map_is_not_written_by_a_run_scoped_to_a_diff_in_test_selection
 
 In `.config/nextest.toml`, change the filter to `test(/^(test_selection_coverage_|coverage_scope_)/)`.
 
-- [ ] **Step 2: watch them fail.**
+- [x] **Step 2: watch them fail.**
   `cargo nextest run --all-features -E 'test(/^coverage_scope_map_/)'`. Expected: the first fails
   on the missing `coverage.json` at `rename`. The second and third pass at once: they are the
   absence halves, and they fail only if a later change writes a map it should not. Break each once
   to watch it fail: write the map unconditionally, run both, see them fail, restore. Expected
   count: 3.
 
-- [ ] **Step 3: the build script.** `build.rs` at the root:
+- [x] **Step 3: the build script.** `build.rs` at the root:
 
 ```rust
 //! Record the commit cargo-mutants is built from, when its source has `.git`, so that a
@@ -1073,7 +1074,7 @@ repository's commit. Then run `git rev-parse HEAD`. On success with 40 hex digit
 worktree `.git` is a file. Never fail the build. The map reads it with
 `option_env!("CARGO_MUTANTS_COMMIT")`.
 
-- [ ] **Step 4: implement the writer.**
+- [x] **Step 4: implement the writer.**
   - In `coverage/mod.rs`, `SelectionCoverage` keeps each function's mangled name beside its
     extents, and gains `pub(crate) fn functions(&self)`, which yields each function's name, its
     extents by file, and the indexes of the tests that executed it. Split `identity` out of
@@ -1106,9 +1107,32 @@ worktree `.git` is a file. Never fail the build. The map reads it with
   - Log one debug event, `schemata.coverage.map.written`, with the path, the counts of
     selections, tests, functions, mutants and files, and the bytes written.
 
-- [ ] **Step 5: watch them pass.** Same command. Expected: 3 passed, 0 `SKIPPED`.
+**Departures, Batch B, Task 4.** RED: the first test failed at `rename` with `NotFound`. The
+other two passed at once. Writing the map unconditionally failed both at their `coverage.json`
+absence asserts, and an edit reversed it.
 
-- [ ] **Step 6: commit.**
+| Departure | Why |
+|---|---|
+| A test binary's source comes from cargo's JSON artifact messages, read by `replay::test_binary_sources`, keyed by the executable's file name with its hash. `Collected::sources` holds it per command, from the listing build's log. `binary_identity` gives the package directory and the target only | design Measured 20: a verbose log has no `Running unittests <path>` line. The artifact messages name the source of a fresh binary too |
+| An added test, `test_binary_sources_tell_a_library_and_a_binary_of_one_name_apart`. RED: `left: {}` against a stub | a twin's two binaries must get two sources, or a lib test and a bin test of one name merge |
+| `MapTest::source`'s doc said cargo printed the path when it ran the binary. That was wrong. The doc now says the artifact messages give it, here and in Task 2's copy | the same measurement |
+| `binary_target` is split out of `binary_identity` | Task 5 reads a failed test's target from a program path alone |
+| `MapInputs` takes no config path. `Options` gains `config_hash` and `packages`, which `main` sets beside `shaping_arguments`, and `full_run`, which `Options::new` derives from `--in-diff`, `--shard` and `--iterate` | `test_mutants` receives none of the three, and `main` already holds what each needs |
+| `packages` are the names of the packages of the files the run discovered, sorted and unique | discovery is where the package filter resolves |
+| `MapInputs::mutants` holds every mutant of the lab outcome, each with its selection's `cargo test` argv and its embedded plan. A mutant that fell back to the classic way loses its embedded plan | one list of every tested mutant. A fallen-back mutant's outcome rests on the full suite |
+| `MapPlan::Tests` keeps `Plan::Selected`'s order, fastest first | the plan does not fix an order |
+| A function with no extent is left out of `functions` | nothing locates it |
+| `Tree` keeps each indexed file's text, with `Tree::files()`, and gains `Tree::function_at(file, line)`, the innermost function, the longer path on a tie | `files` hashes each indexed file's lines. A function's `path` is the innermost item at its first line |
+| `unmutated_tree`: a file `syn` can't parse writes a map with no files and no paths, and warns | the run's mutants are all tested by then. A reader runs every mutant of a map with no files |
+| The env-cleared list is made relative to each of the build dir's roots joined with `target` | a build dir is named by its path and its canonical path |
+| `build.rs` also watches the branch ref that `HEAD` names | a commit moves the branch, not `HEAD` |
+| The verbatim `assert!(!add_mutants.is_empty())` is `assert_ne!(add_mutants, [] as [&serde_json::Value; 0])` | clippy 1.100's `assert_is_empty`, as in Task 2 |
+| `mod map`'s and `mod scope`'s `#[expect(dead_code)]` stay, with reasons that name `--base-coverage` | `read_map`, `FullInput::kind` and `Tree::package_of` have no reader yet |
+
+- [x] **Step 5: watch them pass.** Same command. Expected: 3 passed, 0 `SKIPPED`. Batch B: 3 passed,
+  0 `SKIPPED`.
+
+- [x] **Step 6: commit.**
 
 ```
 cargo fmt --all && cargo clippy --all-targets --all-features -- -D warnings
@@ -1240,7 +1264,7 @@ fn coverage_scope_map_adds_a_confirm_path_killer_to_the_plan_in_test_selection_c
 pub(crate) struct FailedTest {
     /// The test binary's file name without the hash.
     pub target: String,
-    /// The source path cargo printed when it ran the binary (see `MapTest::source`).
+    /// The source path of the binary's target (see `MapTest::source`).
     pub source: Option<String>,
     pub name: String,
 }

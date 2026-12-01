@@ -62,10 +62,12 @@ use tracing::{debug, error, info, warn};
 
 use self::coverage::collect::{Collected, CollectionReport, LlvmTools, collect, isolated_workers};
 use self::coverage::decision::{CostInputs, Decision, decide, mutant_seconds, rebuild_seconds};
+use self::coverage::map::{COVERAGE_JSON, MapInputs, MutantInput, build_map, write_map};
 use self::coverage::{
     Confirm, FullSuiteReason, Plan, UnobservedFiles, same_test_binaries, tree_roots,
 };
 use self::embed::{Blame, Embedding, LeaveOut, proven_unviable};
+use self::generate::MutantId;
 use self::jobs::Probe;
 use self::markers::Markers;
 use self::plan::FallbackReason;
@@ -82,6 +84,7 @@ use crate::output::{OutputDir, replace_json_file};
 use crate::package::PackageSelection;
 use crate::path::Utf8PathSlashes;
 use crate::scenario::Scenario;
+use crate::scope::tree::{CrateRoot, Tree};
 use crate::timeouts::Timeouts;
 use crate::workspace::Workspace;
 use crate::{BaselineStrategy, Result};
@@ -1184,6 +1187,19 @@ pub(crate) fn test_mutants(
         debug!(?plans, "schemata.coverage.plan.done");
     }
 
+    // Only a full run that collected coverage writes a map: a cut run's map would look
+    // full to its reader.
+    let writes_map = options.full_run && collected.as_ref().is_some_and(|c| !c.is_empty());
+    // The work is consumed by testing, so each embedded mutant's plan is kept for the
+    // map. A mutant that falls back to the classic way leaves it.
+    let mut embedded_plans: HashMap<MutantId, (String, Option<Plan>)> = if writes_map {
+        work.iter()
+            .map(|w| (w.id, (w.mutant.name(true), w.plan.clone())))
+            .collect()
+    } else {
+        HashMap::new()
+    };
+
     console.start_testing_mutants(work.len());
     let tests_start = Instant::now();
     for tested in runner.test_embedded(
@@ -1197,7 +1213,10 @@ pub(crate) fn test_mutants(
     )? {
         match tested {
             Tested::Recorded(test) => report.mutant_tests.push(test),
-            Tested::NeedsClassic(id, reason) => embedding.fall_back(id, reason),
+            Tested::NeedsClassic(id, reason) => {
+                embedded_plans.remove(&id);
+                embedding.fall_back(id, reason);
+            }
         }
     }
     report.mutant_tests_wall_seconds = tests_start.elapsed().as_secs_f64();
@@ -1247,6 +1266,16 @@ pub(crate) fn test_mutants(
     report.write(&output_path);
 
     runner.write_files(&originals)?;
+    // The build dir holds the unmutated sources now, and the fallback mutants take it.
+    let map_tree = if writes_map {
+        Some(unmutated_tree(workspace, build_dir.path())?)
+    } else {
+        None
+    };
+    let scratch_target_dirs = build_roots
+        .iter()
+        .map(|root| root.join("target"))
+        .collect_vec();
     let fallback = embedding.classic_fallback().cloned().collect_vec();
     let mut output_dir = output_mutex.into_inner().expect("unlock output dir");
     // Embedded mutants were tested with `test_jobs` workers, which might be fewer than
@@ -1275,6 +1304,52 @@ pub(crate) fn test_mutants(
     }
     report.trace_schema_build();
     report.record_fallback_time(&embedding, &output_dir.lab_outcome);
+    if let (Some(tree), Some(collected)) = (&map_tree, &collected) {
+        let plans: HashMap<String, Option<Plan>> = embedded_plans.into_values().collect();
+        let mutants = output_dir
+            .lab_outcome
+            .outcomes
+            .iter()
+            .filter_map(|outcome| match &outcome.scenario {
+                Scenario::Mutant(mutant) => Some(mutant),
+                Scenario::Baseline => None,
+            })
+            .map(|mutant| MutantInput {
+                mutant,
+                key: crate::cargo::cargo_argv(
+                    &tests_for_mutant.selection(mutant),
+                    Phase::Test,
+                    options,
+                ),
+                plan: plans.get(&mutant.name(true)).and_then(Option::as_ref),
+            })
+            .collect();
+        let map = build_map(&MapInputs {
+            selections: collected,
+            mutants,
+            baseline_test_seconds: report.baseline_test_seconds,
+            test_timeout_seconds: report.test_timeout_seconds,
+            test_jobs: report.test_jobs,
+            concurrent_baseline_passed: report.concurrent_baseline_passed,
+            env_cleared_executables: &report.env_cleared_executables,
+            lab_outcome: &output_dir.lab_outcome,
+            options,
+            scratch_target_dirs: &scratch_target_dirs,
+            tree,
+        });
+        write_map(&output_path, &map)?;
+        let path = output_path.join(COVERAGE_JSON);
+        debug!(
+            %path,
+            selections = map.selections.len(),
+            tests = map.selections.iter().map(|s| s.tests.len()).sum::<usize>(),
+            functions = map.selections.iter().map(|s| s.functions.len()).sum::<usize>(),
+            mutants = map.mutants.len(),
+            files = map.files.len(),
+            bytes = std::fs::metadata(&path).map_or(0, |m| m.len()),
+            "schemata.coverage.map.written"
+        );
+    }
     report.wall_seconds = start_time.elapsed().as_secs_f64();
     report.write(&output_path);
     debug!(wall_seconds = report.wall_seconds, "schemata.done");
@@ -1742,6 +1817,52 @@ fn compile_time_packages(metadata: &cargo_metadata::Metadata) -> HashSet<String>
         }
     }
     found
+}
+
+/// The tree of the workspace packages' crate roots, read from `build_dir`, a copy of the
+/// workspace that holds its unmutated sources.
+///
+/// A file `syn` can't parse leaves the map without paths or files rather than failing a
+/// run whose mutants are all tested: a reader then runs every mutant.
+fn unmutated_tree(workspace: &Workspace, build_dir: &Utf8Path) -> Result<Tree> {
+    let metadata = workspace.metadata();
+    let workspace_root = &metadata.workspace_root;
+    let mut sources = BTreeMap::new();
+    let mut crates = Vec::new();
+    for package in metadata.workspace_packages() {
+        let package_dir = package
+            .manifest_path
+            .parent()
+            .expect("manifest has a parent directory");
+        let Ok(relative_dir) = package_dir.strip_prefix(workspace_root) else {
+            continue;
+        };
+        for (path, text) in rust_sources(&build_dir.join(relative_dir), build_dir)? {
+            sources.insert(Utf8PathBuf::from(path), text);
+        }
+        for target in &package.targets {
+            let Ok(root) = target.src_path.strip_prefix(workspace_root) else {
+                continue;
+            };
+            crates.push(CrateRoot {
+                name: target.name.replace('-', "_"),
+                root: Utf8PathBuf::from(root.to_slash_path()),
+                package_dir: Utf8PathBuf::from(relative_dir.to_slash_path()),
+                build_script: target.kind.contains(&TargetKind::CustomBuild),
+                proc_macro: target.kind.contains(&TargetKind::ProcMacro),
+            });
+        }
+    }
+    match Tree::parse(sources.into_iter().collect(), &crates, &BTreeSet::new()) {
+        Ok(tree) => Ok(tree),
+        Err(input) => {
+            warn!(
+                ?input,
+                "A source file can't be parsed, so the coverage map names no files or paths"
+            );
+            Ok(Tree::parse(Vec::new(), &[], &BTreeSet::new()).expect("an empty tree parses"))
+        }
+    }
 }
 
 /// Read the Rust source files under `dir`, skipping hidden and `target` directories,

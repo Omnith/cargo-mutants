@@ -51,7 +51,9 @@ use crate::interrupt::check_interrupted;
 use crate::outcome::Phase;
 use crate::package::PackageSelection;
 use crate::process::{Exit, Process};
-use crate::schemata::replay::{Quoting, ReplayCommand, test_commands_with_output};
+use crate::schemata::replay::{
+    Quoting, ReplayCommand, test_binary_sources, test_commands_with_output,
+};
 use crate::schemata::run::Runner;
 use crate::schemata::run::capture_argv;
 
@@ -200,6 +202,9 @@ pub(crate) struct Collected {
     pub commands: Vec<ReplayCommand>,
     /// The paths of the tree where the commands ran (see [`tree_roots`]).
     pub roots: Vec<Utf8PathBuf>,
+    /// The source file of each command's test binary, as cargo's artifact messages
+    /// gave it, or `None` for doctests.
+    pub sources: Vec<Option<Utf8PathBuf>>,
     pub coverage: SelectionCoverage,
 }
 
@@ -293,6 +298,7 @@ pub(crate) fn collect(
             key,
             commands,
             listed,
+            sources,
         } = list_tests(runner, selection, &selection_dir)?;
         report.build_and_list_seconds += phase_start.elapsed().as_secs_f64();
         let doctests = commands
@@ -337,6 +343,7 @@ pub(crate) fn collect(
             key,
             commands,
             roots: roots.clone(),
+            sources,
             coverage,
         });
     }
@@ -367,6 +374,8 @@ struct Listing {
     commands: Vec<ReplayCommand>,
     /// The tests each command lists.
     listed: Vec<Vec<String>>,
+    /// The source file of each command's test binary.
+    sources: Vec<Option<Utf8PathBuf>>,
 }
 
 /// Build the instrumented tests for one selection and list them.
@@ -437,10 +446,19 @@ fn list_tests(
             Ok(command)
         })
         .collect::<Result<Vec<_>>>()?;
+    let sources_by_binary = test_binary_sources(&log);
+    let sources = commands
+        .iter()
+        .map(|command| {
+            let file_name = Utf8Path::new(&command.argv[0]).file_name()?;
+            sources_by_binary.get(file_name).cloned()
+        })
+        .collect();
     Ok(Listing {
         key,
         commands,
         listed,
+        sources,
     })
 }
 

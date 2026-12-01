@@ -4899,6 +4899,159 @@ fn mutants_by_plan(report: &serde_json::Value) -> std::collections::BTreeMap<Str
         .collect()
 }
 
+/// Arguments of every `coverage_scope_` run: every package's tests for each mutant, in a
+/// fixed order, with no timing table.
+const COVERAGE_SCOPE_ARGS: &[&str] = &["--test-workspace=true", "--no-shuffle", "--no-times"];
+
+/// Run every mutant of the copy `tree` with coverage, and move the map it writes out of
+/// the output directory that the next run replaces. Returns the map's path.
+fn coverage_scope_base_map(tree: &Path, extra_args: &[&str]) -> std::path::PathBuf {
+    run()
+        .args(["mutants", "--test-selection=coverage", "-d"])
+        .arg(tree)
+        .args(COVERAGE_SCOPE_ARGS)
+        .args(extra_args)
+        .timeout(std::time::Duration::from_secs(600))
+        .assert()
+        .code(predicate::in_iter([0, 2, 3]));
+    let kept = tree.join("coverage-base.json");
+    rename(tree.join("mutants.out/coverage.json"), &kept).unwrap();
+    kept
+}
+
+/// A JSON file, parsed.
+fn coverage_scope_json(path: &Path) -> serde_json::Value {
+    serde_json::from_str(&read_to_string(path).unwrap()).unwrap()
+}
+
+/// The names of the tests of a map's selection `index`, in index order.
+fn coverage_scope_test_names(map: &serde_json::Value, index: usize) -> Vec<String> {
+    map["selections"][index]["tests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap_or("").to_owned())
+        .collect()
+}
+
+/// The sorted names of the tests that a list of indexes into `names` picks.
+fn coverage_scope_named(indexes: &serde_json::Value, names: &[String]) -> Vec<String> {
+    indexes
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| names[usize::try_from(i.as_u64().unwrap()).unwrap()].clone())
+        .sorted()
+        .collect()
+}
+
+#[test]
+fn coverage_scope_map_records_each_test_that_executes_a_function_in_test_selection_coverage_tree() {
+    if !llvm_tools_available(
+        "coverage_scope_map_records_each_test_that_executes_a_function_in_test_selection_coverage_tree",
+    ) {
+        return;
+    }
+    let tmp = copy_of_testdata("test_selection_coverage");
+    let map = coverage_scope_json(&coverage_scope_base_map(tmp.path(), &[]));
+    assert_eq!(map["version"], 1);
+    let commit = &map["cargo_mutants_commit"];
+    assert!(
+        commit.is_null() || commit.as_str().unwrap().len() == 40,
+        "{commit}"
+    );
+    assert!(map["machine"]["logical_cpus"].as_u64().unwrap() >= 1);
+    let lib = read_to_string(tmp.path().join("src/lib.rs")).unwrap();
+    assert_eq!(
+        map["files"]["src/lib.rs"]["lines"]
+            .as_array()
+            .unwrap()
+            .len(),
+        lib.lines().count()
+    );
+    let names = coverage_scope_test_names(&map, 0);
+    let tests_of = |path: &str| {
+        let functions = map["selections"][0]["functions"].as_array().unwrap();
+        let records = functions.iter().filter(|f| f["path"] == path).collect_vec();
+        assert!(!records.is_empty(), "{path} in {functions:#?}");
+        records
+            .iter()
+            .flat_map(|f| coverage_scope_named(&f["tests"], &names))
+            .sorted()
+            .dedup()
+            .collect_vec()
+    };
+    assert_eq!(
+        tests_of("src/lib.rs: add"),
+        ["test::add_slowly", "test::add_small_numbers"]
+    );
+    assert_eq!(tests_of("src/lib.rs: untested"), Vec::<String>::new());
+    let add_mutants = map["mutants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["description"].as_str().unwrap().contains("add"))
+        .collect_vec();
+    assert_ne!(add_mutants, [] as [&serde_json::Value; 0]);
+    for mutant in add_mutants {
+        assert_eq!(
+            coverage_scope_named(&mutant["plan"]["tests"], &names),
+            ["test::add_slowly", "test::add_small_numbers"],
+            "{mutant:#}"
+        );
+    }
+}
+
+#[test]
+fn coverage_scope_map_is_not_written_without_coverage_in_test_selection_coverage_tree() {
+    let tmp = copy_of_testdata("test_selection_coverage");
+    run()
+        .args(["mutants", "--test-selection=all", "--no-shuffle", "-d"])
+        .arg(tmp.path())
+        .timeout(std::time::Duration::from_secs(600))
+        .assert()
+        .code(predicate::in_iter([0, 2]));
+    assert!(tmp.path().join("mutants.out/outcomes.json").is_file());
+    assert!(!tmp.path().join("mutants.out/coverage.json").exists());
+}
+
+#[test]
+fn coverage_scope_map_is_not_written_by_a_run_scoped_to_a_diff_in_test_selection_coverage_tree() {
+    if !llvm_tools_available(
+        "coverage_scope_map_is_not_written_by_a_run_scoped_to_a_diff_in_test_selection_coverage_tree",
+    ) {
+        return;
+    }
+    let tmp = copy_of_testdata("test_selection_coverage");
+    let lib = tmp.path().join("src/lib.rs");
+    let before = read_to_string(&lib).unwrap();
+    let after = before.replacen("a + b", "b + a", 1);
+    assert_ne!(after, before);
+    write(&lib, &after).unwrap();
+    let diff = tmp.path().join("branch.diff");
+    let unified = TextDiff::from_lines(&before, &after)
+        .unified_diff()
+        .header("a/src/lib.rs", "b/src/lib.rs")
+        .to_string();
+    write(&diff, unified).unwrap();
+    run()
+        .args(["mutants", "--test-selection=coverage", "--in-diff"])
+        .arg(&diff)
+        .arg("-d")
+        .arg(tmp.path())
+        .args(COVERAGE_SCOPE_ARGS)
+        .timeout(std::time::Duration::from_secs(600))
+        .assert()
+        .code(predicate::in_iter([0, 2, 3]));
+    // Coverage was collected, so only the scoping keeps the map out.
+    let report = coverage_scope_json(&tmp.path().join("mutants.out/schemata.json"));
+    assert!(
+        report["test_selection"]["collection"].is_object(),
+        "{report:#}"
+    );
+    assert!(!tmp.path().join("mutants.out/coverage.json").exists());
+}
+
 #[test]
 fn test_selection_coverage_outcomes_match_classic_in_test_selection_coverage_tree() {
     if !llvm_tools_available(

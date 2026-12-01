@@ -177,12 +177,19 @@ pub struct Options {
 
     /// The command-line arguments that shape which mutants exist and which tests run,
     /// as a coverage map records them (see `schemata::coverage::map::shaping_arguments`).
-    // not `expect`: under `--all-targets` the expectation is unfulfilled.
-    #[allow(
-        dead_code,
-        reason = "read once a run that collected coverage writes the map"
-    )]
     pub shaping_arguments: Vec<String>,
+
+    /// FNV-1a 64 of the configuration file the run loaded, as 16 hex digits, as a
+    /// coverage map records it, or `None` if no file was loaded.
+    pub config_hash: Option<String>,
+
+    /// The names of the packages the run resolved, sorted, as a coverage map records
+    /// them.
+    pub packages: Vec<String>,
+
+    /// No `--in-diff`, `--shard` or `--iterate` cuts the run's mutants, so a coverage
+    /// map of the run holds all of them. Only such a run writes a map.
+    pub full_run: bool,
 }
 
 /// The value of an option that cargo-mutants might not be able to honor, and whether
@@ -470,8 +477,12 @@ impl Options {
                 config.test_selection,
                 TestSelection::Auto,
             ),
-            // `main` sets them from the command line's matches, which `args` has lost.
+            // `main` sets these: from the command line's matches, which `args` has lost,
+            // from the configuration file's bytes, and from the packages it resolves.
             shaping_arguments: Vec::new(),
+            config_hash: None,
+            packages: Vec::new(),
+            full_run: args.in_diff.is_none() && args.shard.is_none() && !args.iterate,
         };
         if let Some(jobs) = options.jobs
             && jobs > 8

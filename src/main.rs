@@ -38,7 +38,7 @@ mod scenario;
 mod schemata;
 #[expect(
     dead_code,
-    reason = "unused until a run writes the map and `--base-coverage` reads it"
+    reason = "the map writer reads the tree; the rest is unused until `--base-coverage`"
 )]
 mod scope;
 mod shard;
@@ -84,7 +84,7 @@ use crate::{
     package::Package,
     scenario::Scenario,
     schemata::coverage::collect::LlvmTools,
-    schemata::coverage::map::shaping_arguments,
+    schemata::coverage::map::{fnv1a64, shaping_arguments},
     shard::Shard,
     source::SourceFile,
     visit::walk_file,
@@ -622,10 +622,22 @@ fn main() -> Result<ExitCode> {
     } else {
         config::Config::read_tree_config(workspace.root())?
     };
+    // The file the config was read from, if any, which a coverage map identifies by hash.
+    let config_path = if args.no_config {
+        None
+    } else if let Some(config_path) = &args.config {
+        Some(config_path.clone())
+    } else {
+        Some(workspace.root().join(".cargo").join("mutants.toml")).filter(|path| path.is_file())
+    };
     debug!(?config);
     debug!(?args.features);
     let mut options = Options::new(&args, &config)?;
     options.shaping_arguments = shaping_arguments(&arg_matches, workspace.root());
+    options.config_hash = config_path
+        .map(|path| std::fs::read(&path).with_context(|| format!("read config {path}")))
+        .transpose()?
+        .map(|bytes| format!("{:016x}", fnv1a64(&bytes)));
     debug!(?options);
     let package_filter = if !args.mutate_packages.is_empty() {
         PackageFilter::explicit(&args.mutate_packages)
@@ -641,6 +653,13 @@ fn main() -> Result<ExitCode> {
         .unwrap_or_else(|| workspace.root().to_owned());
 
     let mut discovered = workspace.discover(&package_filter, &options, &console)?;
+    options.packages = discovered
+        .files
+        .iter()
+        .map(|file| file.package.name.clone())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
 
     let previously_caught = if args.iterate {
         let previously_caught = load_previously_caught(&output_parent_dir)?;

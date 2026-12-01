@@ -8,16 +8,19 @@
 
 #![warn(clippy::pedantic)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
-use camino::Utf8Path;
+use camino::{Utf8Path, Utf8PathBuf};
 use clap::ArgMatches;
 use serde::{Deserialize, Serialize};
 
-use super::Isolated;
-use crate::Result;
+use super::collect::Collected;
+use super::{Isolated, Plan, binary_identity};
+use crate::outcome::LabOutcome;
+use crate::scope::tree::Tree;
 use crate::span::Span;
+use crate::{Mutant, Options, Result};
 
 /// The map version this cargo-mutants writes. A change to any field of the map's types
 /// bumps it. A reader runs every mutant on a map of another version.
@@ -104,9 +107,10 @@ pub(crate) struct MapTest {
     pub package_dir: Option<String>,
     /// Its test binary's file name without the hash.
     pub target: String,
-    /// The source path cargo printed when it ran the binary, such as `src/lib.rs` or
-    /// `tests/it.rs`. A library's and a binary's unit tests have one binary name, so this
-    /// tells them apart. It also gives the target's kind.
+    /// The source path of the binary's target from its package's directory, as cargo's
+    /// artifact messages give it, such as `src/lib.rs` or `tests/it.rs`. A library's and
+    /// a binary's unit tests have one binary name, so this tells them apart. It also
+    /// gives the target's kind.
     pub source: Option<String>,
     /// Its full name, or `None` for a binary that lists no tests and runs as a whole.
     pub name: Option<String>,
@@ -259,6 +263,238 @@ pub(crate) fn read_map(path: &Utf8Path) -> Result<MapRead, MapError> {
 /// Write a map atomically, so a reader never sees half of one.
 pub(crate) fn write_map(dir: &Utf8Path, map: &CoverageMap) -> Result<()> {
     crate::output::replace_json_file(dir, COVERAGE_JSON, map)
+}
+
+/// The state of a full run that collected coverage, which [`build_map`] writes down.
+pub(crate) struct MapInputs<'a> {
+    /// The coverage collected for each package selection.
+    pub selections: &'a [Collected],
+    /// Every mutant the run tested.
+    pub mutants: Vec<MutantInput<'a>>,
+    pub baseline_test_seconds: f64,
+    pub test_timeout_seconds: Option<f64>,
+    pub test_jobs: usize,
+    pub concurrent_baseline_passed: Option<bool>,
+    /// Executables that ran schema code without the mutant id, as absolute paths.
+    pub env_cleared_executables: &'a [String],
+    pub lab_outcome: &'a LabOutcome,
+    /// The run's options, which hold its shaping arguments, its packages and the hash
+    /// of its configuration file.
+    pub options: &'a Options,
+    /// The paths of the scratch target directory the tests ran from (see
+    /// `tree_roots`), which env-cleared executables are recorded relative to.
+    pub scratch_target_dirs: &'a [Utf8PathBuf],
+    /// The tree's unmutated sources.
+    pub tree: &'a Tree,
+}
+
+/// One mutant the run tested, as [`build_map`] needs it.
+pub(crate) struct MutantInput<'a> {
+    pub mutant: &'a Mutant,
+    /// The `cargo test` argv of its package selection.
+    pub key: Vec<String>,
+    /// Its coverage plan, if it was embedded in the schema and tested with it.
+    pub plan: Option<&'a Plan>,
+}
+
+/// The map of a full run that collected coverage.
+pub(crate) fn build_map(inputs: &MapInputs<'_>) -> CoverageMap {
+    let MapInputs {
+        selections,
+        mutants,
+        baseline_test_seconds,
+        test_timeout_seconds,
+        test_jobs,
+        concurrent_baseline_passed,
+        env_cleared_executables,
+        lab_outcome,
+        options,
+        scratch_target_dirs,
+        tree,
+    } = inputs;
+    let files = tree
+        .files()
+        .map(|(path, text)| {
+            (
+                path.as_str().to_owned(),
+                MappedFile {
+                    lines: line_hashes(text),
+                },
+            )
+        })
+        .collect();
+    let mutants = mutants
+        .iter()
+        .map(|input| {
+            let mutant = input.mutant;
+            let full_name = mutant.name(true);
+            let prefix = format!(
+                "{}:{}:{}: ",
+                mutant.source_file.tree_relative_slashes(),
+                mutant.span.start.line,
+                mutant.span.start.column
+            );
+            let description = full_name
+                .strip_prefix(&prefix)
+                .unwrap_or(&full_name)
+                .to_owned();
+            let plan = match input.plan {
+                Some(Plan::Selected(tests)) => MapPlan::Tests(
+                    tests
+                        .iter()
+                        .map(|i| u32::try_from(*i).expect("test count fits in u32"))
+                        .collect(),
+                ),
+                Some(Plan::Uncovered) => MapPlan::None,
+                Some(Plan::FullSuite(_)) | None => MapPlan::All,
+            };
+            MapMutant {
+                file: mutant.source_file.tree_relative_slashes(),
+                span: mutant.span,
+                description,
+                selection: selections.iter().position(|s| s.key == input.key),
+                plan,
+            }
+        })
+        .collect();
+    CoverageMap {
+        version: MAP_VERSION,
+        cargo_mutants_version: crate::VERSION.to_owned(),
+        cargo_mutants_commit: option_env!("CARGO_MUTANTS_COMMIT").map(str::to_owned),
+        arguments: options.shaping_arguments.clone(),
+        packages: options.packages.clone(),
+        config_hash: options.config_hash.clone(),
+        machine: Machine {
+            os: std::env::consts::OS.to_owned(),
+            arch: std::env::consts::ARCH.to_owned(),
+            logical_cpus: num_cpus::get(),
+        },
+        baseline_test_seconds: *baseline_test_seconds,
+        test_timeout_seconds: *test_timeout_seconds,
+        test_jobs: *test_jobs,
+        concurrent_baseline_passed: *concurrent_baseline_passed,
+        env_cleared_executables: env_cleared_executables
+            .iter()
+            .map(|exe| relative_to_any(exe, scratch_target_dirs))
+            .collect(),
+        outcomes: OutcomeCounts {
+            caught: lab_outcome.caught,
+            missed: lab_outcome.missed,
+            timeout: lab_outcome.timeout,
+            unviable: lab_outcome.unviable,
+            success: lab_outcome.success,
+        },
+        files,
+        selections: selections
+            .iter()
+            .map(|selection| map_selection(selection, tree))
+            .collect(),
+        mutants,
+    }
+}
+
+/// One selection's tests and functions as the map records them.
+fn map_selection(selection: &Collected, tree: &Tree) -> MapSelection {
+    let tests = selection
+        .coverage
+        .tests()
+        .iter()
+        .map(|run| {
+            let command = &selection.commands[run.case.command];
+            let (package_dir, target) = binary_identity(command, &selection.roots);
+            let source = selection.sources[run.case.command].as_ref().map(|source| {
+                let package_root = command
+                    .env
+                    .iter()
+                    .find(|(key, _)| key == "CARGO_MANIFEST_DIR")
+                    .map(|(_, dir)| Utf8Path::new(dir));
+                package_root
+                    .and_then(|root| source.strip_prefix(root).ok())
+                    .unwrap_or(source)
+                    .as_str()
+                    .replace('\\', "/")
+            });
+            MapTest {
+                package_dir: package_dir.map(str::to_owned),
+                target: target.to_owned(),
+                source,
+                name: run.case.name.clone(),
+                seconds: run.seconds,
+                result: run.result,
+            }
+        })
+        .collect();
+    // Monomorphizations of one function have one path and one set of extents, and
+    // become one record.
+    let mut functions: Vec<MapFunction> = Vec::new();
+    let mut by_place: HashMap<(Option<String>, Vec<Place>), usize> = HashMap::new();
+    for (name, extents, executed_by) in selection.coverage.functions() {
+        let Some((first_file, first_span)) = extents.first() else {
+            continue;
+        };
+        let path = tree
+            .function_at(first_file, first_span.start.line)
+            .map(|function| format!("{}: {}", function.file, function.path));
+        let extents = extents
+            .iter()
+            .map(|(file, span)| MapExtent {
+                file: file.as_str().to_owned(),
+                span: *span,
+            })
+            .collect::<Vec<_>>();
+        let place = extents
+            .iter()
+            .map(|extent| {
+                let Span { start, end } = extent.span;
+                (
+                    extent.file.clone(),
+                    (start.line, start.column),
+                    (end.line, end.column),
+                )
+            })
+            .collect();
+        let index = *by_place.entry((path.clone(), place)).or_insert_with(|| {
+            functions.push(MapFunction {
+                name: name.to_owned(),
+                extents,
+                path,
+                tests: Vec::new(),
+            });
+            functions.len() - 1
+        });
+        functions[index].tests.extend_from_slice(executed_by);
+    }
+    for function in &mut functions {
+        function.tests.sort_unstable();
+        function.tests.dedup();
+    }
+    MapSelection {
+        key: selection.key.clone(),
+        // Task 5 decides completeness.
+        complete: true,
+        tests,
+        functions,
+    }
+}
+
+/// Where an extent is, as a key: its file, and its start and end as line and column.
+type Place = (String, (usize, usize), (usize, usize));
+
+/// `path` relative to the first of `dirs` it is under, with `/` separators, or `path`
+/// as given.
+fn relative_to_any(path: &str, dirs: &[Utf8PathBuf]) -> String {
+    dirs.iter()
+        .find_map(|dir| Utf8Path::new(path).strip_prefix(dir).ok())
+        .map_or_else(
+            || path.to_owned(),
+            |relative| {
+                relative
+                    .components()
+                    .map(|c| c.as_str())
+                    .collect::<Vec<_>>()
+                    .join("/")
+            },
+        )
 }
 
 /// The ids of the arguments that don't shape which mutants exist or which tests run.
