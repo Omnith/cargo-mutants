@@ -1609,7 +1609,7 @@ git commit -m 'Map the coverage map'"'"'s lines onto the base by their hashes' -
 **Files:** create `src/scope/resolve.rs`. Modify `src/scope/mod.rs` (`Probed`, `ForeignNames`
 stub), `src/scope/tree.rs` (lookups), `src/scope/test_util.rs`.
 
-- [ ] **Step 1: write the interface.**
+- [x] **Step 1: write the interface.**
 
 ```rust
 /// What a diff marks, read at the base and at the head.
@@ -1695,7 +1695,7 @@ every path in either list (an absent file is empty text), parses the diff, and c
 The defaults are `ForeignNames::from_names(["len", "clone", "to_string", "fmt", "drop"])` and
 `Probed` with both macro flags false.
 
-- [ ] **Step 2: write the failing tests** in `resolve.rs`'s `mod test`.
+- [x] **Step 2: write the failing tests** in `resolve.rs`'s `mod test`.
 
 ```rust
 #[test]
@@ -1909,10 +1909,10 @@ The inner attribute in the module test is `allow`, not `cfg`: a changed `cfg` li
 test, a renamed file's base side resolves at its new path, where the base has nothing, and marks
 nothing.
 
-- [ ] **Step 3: watch them fail.** `cargo nextest run --all-features -E 'test(/scope::resolve::/)'`.
+- [x] **Step 3: watch them fail.** `cargo nextest run --all-features -E 'test(/scope::resolve::/)'`.
   Expected count once they compile: 9.
 
-- [ ] **Step 4: implement.** Doc comment for `resolve`, verbatim:
+- [x] **Step 4: implement.** Doc comment for `resolve`, verbatim:
 
 ```rust
 /// Resolve every changed line to marks.
@@ -1955,9 +1955,30 @@ INTENT, in `resolve.rs` and `tree.rs`:
 - Visibility `pub(crate)` for the types, private for the helpers. `scope::select` reads
   `Resolution`.
 
-- [ ] **Step 5: watch them pass.** Expected: 9 passed.
+**Departures, Batch C, Task 8.** RED: all nine tests failed against a stub `resolve` that marked
+nothing. The first, at `resolve.rs:157`, was `a_changed_function_body_marks_that_function_only`.
+The renamed-file test failed at `resolve.rs:359`, on `full()` being `None`.
 
-- [ ] **Step 6: commit.**
+| Departure | Why |
+|---|---|
+| An added test, `a_changed_item_marks_the_functions_that_name_its_type_alias`. RED at `resolve.rs:566`, `left: {}`, with a probe that dropped the alias arm. Reversed by an edit. Task 8's count is 10 | the plan's tests guard `use … as` renames and not `type` aliases. A break under-selects with no signal |
+| `item_at` returns `Option<&Item>`, not an `ItemRef`. `Item` has `path`, `module`, `lines` and an `ItemKind`: `Function`, `Named`, `Use`, `Module`, `Macro` or `Verbatim`. `Refers` says what a named item's tokens name | the plan named the return type only |
+| The tree indexes every item, and each function's identifiers, as it parses. The map writer's tree holds them too | one walk sets every item's path and module the same way. A second walk at resolve time would repeat the namespace logic |
+| Items inside a function's body are not indexed, except nested functions | a line there is the function's, `Changed`. A `use` in a body would otherwise mark its whole module |
+| A module-level item marks the functions of its module and of every module inside it, in its file. An inline module's header and inner attributes are in that module. A `mod foo;` is in the module that declares it. A file's inner attributes, `//!` included, are in the file's top level | a `use` reaches a nested `mod tests` through `use super::*` |
+| An item-position macro, and tokens `syn` keeps verbatim, are `UnheldLine` | Task 9 resolves macros. Until then no rule holds such a line, so it runs full |
+| A `.rs` patch with no hunks that is not a rename is `BaseText` in `resolve` too | its base is unknown wherever it is read |
+| A changed `const fn` marks the functions that name the consts and statics computed from it. It does not mark the functions that name the `const fn` itself | those are its callers, which are the caller rule's (Task 11) |
+| A `names` mark carries the changed item's name, such as `names LIMIT`, whatever derived name the function holds | it says which change marked the function |
+| Associated types are named items that no name derives through. Only a free `type` alias extends a name | an associated type such as `Output` is common enough to mark half a tree |
+| A `.rs` file no crate root reaches resolves nothing here | it is not code. Task 14 reads it through the literal rule |
+| `ForeignNames::from_names` takes `[&str; N]`. `Resolver` keeps `foreign` and `probed` unread | the plan's calls pass arrays. Tasks 9 and 11 read the two fields |
+| `#[expect(clippy::trivially_copy_pass_by_ref)]` on `resolve` and `test_util::resolved_probed` | the plan's verbatim tests pass `&Probed`. The private helper takes `Probed` by value |
+| `test_util::set` loses its `#[expect(dead_code)]` | the resolution tests use it now |
+
+- [x] **Step 5: watch them pass.** Expected: 9 passed. Batch C: 10 passed, with the added test.
+
+- [x] **Step 6: commit.**
 
 ```
 cargo fmt --all && cargo clippy --all-targets --all-features -- -D warnings

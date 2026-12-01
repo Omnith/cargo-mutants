@@ -1,13 +1,22 @@
 //! The Rust items of a tree, parsed with `syn`.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::RangeInclusive;
 
 use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
+use proc_macro2::{TokenStream, TokenTree};
 use quote::ToTokens;
 use syn::spanned::Spanned;
+use syn::token::Brace;
 use syn::visit::Visit;
-use syn::{Attribute, ImplItemFn, ItemFn, ItemImpl, ItemMacro, ItemMod, ItemTrait, TraitItemFn};
+use syn::{
+    AttrStyle, Attribute, ForeignItemFn, ForeignItemMacro, ForeignItemStatic, ForeignItemType,
+    ImplItemConst, ImplItemFn, ImplItemMacro, ImplItemType, ItemConst, ItemEnum, ItemExternCrate,
+    ItemFn, ItemForeignMod, ItemImpl, ItemMacro, ItemMod, ItemStatic, ItemStruct, ItemTrait,
+    ItemType, ItemUnion, ItemUse, TraitItemConst, TraitItemFn, TraitItemMacro, TraitItemType,
+    UseTree,
+};
 use tracing::trace;
 
 use super::FullInput;
@@ -29,6 +38,10 @@ pub(crate) struct Tree {
 struct IndexedFile {
     text: String,
     functions: Vec<FnItem>,
+    /// Every item a changed line can be in, each before the items it holds.
+    items: Vec<Item>,
+    /// The lines of each `cfg` and `cfg_attr` attribute, wherever it is.
+    cfg_lines: Vec<RangeInclusive<usize>>,
 }
 
 /// A crate root, from a target of a package's manifest.
@@ -54,6 +67,71 @@ pub(crate) struct FnItem {
     pub crate_path: Option<String>,
     /// Its lines, its attributes and doc comments included.
     pub lines: RangeInclusive<usize>,
+}
+
+/// An item a changed line can be in.
+///
+/// Items inside a function's body are not indexed, except nested functions: a line
+/// there is the function's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Item {
+    /// Its path within its file. A function's is its [`FnItem`] path, and a named item's
+    /// is its namespace and its name. Another item's is the namespace it is in.
+    pub path: String,
+    /// The inline module of its file whose functions a change to a module-level item
+    /// marks, such as `a::b`, or empty for the file's top level. A module's own header
+    /// and attributes are in that module.
+    pub module: String,
+    /// Its lines, its attributes and doc comments included.
+    pub lines: RangeInclusive<usize>,
+    /// For a module, `impl`, trait or `extern` block, the lines between its braces, which
+    /// it does not hold.
+    body: Option<RangeInclusive<usize>>,
+    pub kind: ItemKind,
+}
+
+/// What an [`Item`] is, as the resolution rules read it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ItemKind {
+    /// A function with a body, and the identifiers its tokens hold, macro bodies
+    /// included.
+    Function {
+        name: String,
+        const_fn: bool,
+        idents: BTreeSet<String>,
+    },
+    /// A named item that is not a function: a `const`, `static`, `struct`, `enum`,
+    /// `union`, `type`, trait header, associated item, trait method with no body, or
+    /// foreign item.
+    Named { name: String, refers: Refers },
+    /// A `use`, with each `name as rename` it holds.
+    Use { renames: Vec<(String, String)> },
+    /// Another module-level item, by its kind: an inner `attribute`, an `impl` or `mod`
+    /// header, an `extern crate`, an `extern` block header or an unnamed `const _`.
+    Module(&'static str),
+    /// An item-position macro invocation, `macro_rules!` included.
+    Macro,
+    /// Tokens `syn` keeps without parsing them.
+    Verbatim,
+}
+
+/// What a named item's own tokens name, so that a name derives from the names in them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Refers {
+    /// The identifiers of a `const`'s or `static`'s initializer.
+    Value(BTreeSet<String>),
+    /// The identifiers of a `type` alias's type.
+    Alias(BTreeSet<String>),
+    /// No name derives through it.
+    Nothing,
+}
+
+impl Item {
+    /// Whether the item holds `line`: a module, `impl`, trait or `extern` block holds
+    /// none of the lines between its braces.
+    fn holds(&self, line: usize) -> bool {
+        self.lines.contains(&line) && !self.body.as_ref().is_some_and(|body| body.contains(&line))
+    }
 }
 
 impl Tree {
@@ -100,6 +178,8 @@ impl Tree {
             let Indexer {
                 mut functions,
                 reached,
+                items,
+                cfg_lines,
                 ..
             } = indexer;
             functions.sort_by(|a, b| (a.lines.start(), &a.path).cmp(&(b.lines.start(), &b.path)));
@@ -108,15 +188,21 @@ impl Tree {
             if reach.module.is_some() {
                 queue.extend(reached);
             }
-            files.insert(reach.file, functions);
+            files.insert(reach.file, (functions, items, cfg_lines));
         }
         // Take each indexed file's text only once the walk, which looks files up by
         // path, is done.
         let files = files
             .into_iter()
-            .map(|(file, functions)| {
+            .map(|(file, (functions, items, cfg_lines))| {
                 let text = texts.remove(&file).expect("an indexed file has a text");
-                (file, IndexedFile { text, functions })
+                let indexed = IndexedFile {
+                    text,
+                    functions,
+                    items,
+                    cfg_lines,
+                };
+                (file, indexed)
             })
             .collect();
         Ok(Tree {
@@ -159,6 +245,73 @@ impl Tree {
             })
     }
 
+    /// The innermost item of `file` that holds `line`, from 1.
+    pub(crate) fn item_at(&self, file: &Utf8Path, line: usize) -> Option<&Item> {
+        self.files
+            .get(file)?
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.holds(line))
+            // Items are recorded outermost first, so of two on the same lines the later
+            // is inside the other.
+            .min_by_key(|(index, item)| (item.lines.end() - item.lines.start(), Reverse(*index)))
+            .map(|(_, item)| item)
+    }
+
+    /// The item of `file` at `path` that `wanted` accepts.
+    pub(crate) fn item_by_path(
+        &self,
+        file: &Utf8Path,
+        path: &str,
+        wanted: impl Fn(&ItemKind) -> bool,
+    ) -> Option<&Item> {
+        self.files
+            .get(file)?
+            .items
+            .iter()
+            .find(|item| item.path == path && wanted(&item.kind))
+    }
+
+    /// Every item, with its file, ordered by file.
+    pub(crate) fn items(&self) -> impl Iterator<Item = (&Utf8Path, &Item)> {
+        self.files
+            .iter()
+            .flat_map(|(path, file)| file.items.iter().map(move |item| (path.as_path(), item)))
+    }
+
+    /// The functions of `file` in its inline `module` and the modules inside it, or every
+    /// function of the file for the empty module.
+    pub(crate) fn functions_in<'t>(
+        &'t self,
+        file: &Utf8Path,
+        module: &'t str,
+    ) -> impl Iterator<Item = &'t FnItem> {
+        self.files
+            .get(file)
+            .into_iter()
+            .flat_map(|file| &file.functions)
+            .filter(move |function| {
+                module.is_empty()
+                    || function
+                        .path
+                        .strip_prefix(module)
+                        .is_some_and(|rest| rest.starts_with("::"))
+            })
+    }
+
+    /// Whether `line` of `file`, from 1, is in a `cfg` or `cfg_attr` attribute.
+    pub(crate) fn in_cfg(&self, file: &Utf8Path, line: usize) -> bool {
+        self.files
+            .get(file)
+            .is_some_and(|file| file.cfg_lines.iter().any(|lines| lines.contains(&line)))
+    }
+
+    /// The text of `line` of `file`, from 1, without its line ending.
+    pub(crate) fn line(&self, file: &Utf8Path, line: usize) -> Option<&str> {
+        self.files.get(file)?.text.lines().nth(line.checked_sub(1)?)
+    }
+
     /// The package directory of the crate root with the longest prefix of `file`.
     pub(crate) fn package_of(&self, file: &Utf8Path) -> Option<&Utf8Path> {
         self.crates
@@ -193,6 +346,10 @@ struct Indexer<'a> {
     mod_dirs: Vec<Utf8PathBuf>,
     functions: Vec<FnItem>,
     reached: Vec<Reach>,
+    items: Vec<Item>,
+    cfg_lines: Vec<RangeInclusive<usize>>,
+    /// How many function bodies enclose the item being visited.
+    fn_depth: usize,
 }
 
 impl<'a> Indexer<'a> {
@@ -205,6 +362,9 @@ impl<'a> Indexer<'a> {
             mod_dirs: vec![reach.mod_dir.clone()],
             functions: Vec::new(),
             reached: Vec::new(),
+            items: Vec::new(),
+            cfg_lines: Vec::new(),
+            fn_depth: 0,
         }
     }
 
@@ -222,22 +382,19 @@ impl<'a> Indexer<'a> {
         Some(module)
     }
 
-    /// Record a function named `name` whose item spans `span`, then visit its body
-    /// under its name.
+    /// Record a function named `name` whose item is `node`, then visit its body under its
+    /// name.
     fn function(
         &mut self,
         name: String,
+        const_fn: bool,
         attrs: &[Attribute],
-        span: proc_macro2::Span,
+        node: &impl ToTokens,
         visit: impl FnOnce(&mut Self),
     ) {
-        let first = attrs
-            .iter()
-            .map(|attr| attr.span().start().line)
-            .chain([span.start().line])
-            .min()
-            .expect("the chain holds the item's own line");
-        self.namespace.push(name);
+        let span = node.span();
+        let first = first_line(attrs, span);
+        self.namespace.push(name.clone());
         let path = self.namespace.join("::");
         let crate_path = self.reach.module.as_ref().map(|module| {
             module
@@ -247,14 +404,90 @@ impl<'a> Indexer<'a> {
                 .collect::<Vec<_>>()
                 .join("::")
         });
+        self.items.push(Item {
+            path: path.clone(),
+            module: self.modules.join("::"),
+            lines: first..=span.end().line,
+            body: None,
+            kind: ItemKind::Function {
+                name,
+                const_fn,
+                idents: idents(node.to_token_stream()),
+            },
+        });
         self.functions.push(FnItem {
             file: self.reach.file.clone(),
             path,
             crate_path,
             lines: first..=span.end().line,
         });
+        self.fn_depth += 1;
         visit(self);
+        self.fn_depth -= 1;
         self.namespace.pop();
+    }
+
+    /// Record an item that is not a function, unless it is inside a function's body.
+    ///
+    /// A named item's path is its namespace and `name`; another's is its namespace.
+    /// `braces` are a block's, whose lines between them the item does not hold.
+    fn record(
+        &mut self,
+        name: Option<&str>,
+        attrs: &[Attribute],
+        span: proc_macro2::Span,
+        braces: Option<&Brace>,
+        kind: ItemKind,
+    ) {
+        if self.fn_depth > 0 {
+            return;
+        }
+        let path = self
+            .namespace
+            .iter()
+            .map(String::as_str)
+            .chain(name)
+            .collect::<Vec<_>>()
+            .join("::");
+        let body = braces.and_then(|braces| {
+            let open = braces.span.open().start().line;
+            let close = braces.span.close().start().line;
+            (close > open + 1).then(|| open + 1..=close - 1)
+        });
+        self.items.push(Item {
+            path,
+            module: self.modules.join("::"),
+            lines: first_line(attrs, span)..=span.end().line,
+            body,
+            kind,
+        });
+    }
+
+    /// Record a named item.
+    fn named(
+        &mut self,
+        ident: &syn::Ident,
+        attrs: &[Attribute],
+        node: &impl Spanned,
+        refers: Refers,
+    ) {
+        let name = ident.to_string();
+        let kind = ItemKind::Named {
+            name: name.clone(),
+            refers,
+        };
+        self.record(Some(&name), attrs, node.span(), None, kind);
+    }
+
+    /// Record each inner attribute in `attrs` as a module-level item, in the module
+    /// being visited.
+    fn inner_attributes(&mut self, attrs: &[Attribute]) {
+        for attr in attrs
+            .iter()
+            .filter(|attr| matches!(attr.style, AttrStyle::Inner(_)))
+        {
+            self.record(None, &[], attr.span(), None, ItemKind::Module("attribute"));
+        }
     }
 
     /// Visit an item under one more namespace segment.
@@ -266,11 +499,32 @@ impl<'a> Indexer<'a> {
 }
 
 impl<'ast> Visit<'ast> for Indexer<'_> {
+    fn visit_file(&mut self, node: &'ast syn::File) {
+        self.inner_attributes(&node.attrs);
+        syn::visit::visit_file(self, node);
+    }
+
+    fn visit_attribute(&mut self, node: &'ast Attribute) {
+        if node.path().is_ident("cfg") || node.path().is_ident("cfg_attr") {
+            let span = node.span();
+            self.cfg_lines.push(span.start().line..=span.end().line);
+        }
+        syn::visit::visit_attribute(self, node);
+    }
+
+    fn visit_item(&mut self, node: &'ast syn::Item) {
+        if let syn::Item::Verbatim(tokens) = node {
+            self.record(None, &[], tokens.span(), None, ItemKind::Verbatim);
+        }
+        syn::visit::visit_item(self, node);
+    }
+
     fn visit_item_fn(&mut self, node: &'ast ItemFn) {
         self.function(
             node.sig.ident.to_string(),
+            node.sig.constness.is_some(),
             &node.attrs,
-            node.span(),
+            node,
             |this| {
                 syn::visit::visit_item_fn(this, node);
             },
@@ -280,8 +534,9 @@ impl<'ast> Visit<'ast> for Indexer<'_> {
     fn visit_impl_item_fn(&mut self, node: &'ast ImplItemFn) {
         self.function(
             node.sig.ident.to_string(),
+            node.sig.constness.is_some(),
             &node.attrs,
-            node.span(),
+            node,
             |this| {
                 syn::visit::visit_impl_item_fn(this, node);
             },
@@ -292,18 +547,166 @@ impl<'ast> Visit<'ast> for Indexer<'_> {
         if node.default.is_some() {
             self.function(
                 node.sig.ident.to_string(),
+                node.sig.constness.is_some(),
                 &node.attrs,
-                node.span(),
+                node,
                 |this| {
                     syn::visit::visit_trait_item_fn(this, node);
                 },
             );
         } else {
+            self.named(&node.sig.ident, &node.attrs, node, Refers::Nothing);
             syn::visit::visit_trait_item_fn(self, node);
         }
     }
 
+    fn visit_item_const(&mut self, node: &'ast ItemConst) {
+        if node.ident == "_" {
+            self.record(
+                None,
+                &node.attrs,
+                node.span(),
+                None,
+                ItemKind::Module("const _"),
+            );
+        } else {
+            let refers = Refers::Value(idents(node.expr.to_token_stream()));
+            self.named(&node.ident, &node.attrs, node, refers);
+        }
+        syn::visit::visit_item_const(self, node);
+    }
+
+    fn visit_item_static(&mut self, node: &'ast ItemStatic) {
+        let refers = Refers::Value(idents(node.expr.to_token_stream()));
+        self.named(&node.ident, &node.attrs, node, refers);
+        syn::visit::visit_item_static(self, node);
+    }
+
+    fn visit_item_struct(&mut self, node: &'ast ItemStruct) {
+        self.named(&node.ident, &node.attrs, node, Refers::Nothing);
+        syn::visit::visit_item_struct(self, node);
+    }
+
+    fn visit_item_enum(&mut self, node: &'ast ItemEnum) {
+        self.named(&node.ident, &node.attrs, node, Refers::Nothing);
+        syn::visit::visit_item_enum(self, node);
+    }
+
+    fn visit_item_union(&mut self, node: &'ast ItemUnion) {
+        self.named(&node.ident, &node.attrs, node, Refers::Nothing);
+        syn::visit::visit_item_union(self, node);
+    }
+
+    fn visit_item_type(&mut self, node: &'ast ItemType) {
+        let refers = Refers::Alias(idents(node.ty.to_token_stream()));
+        self.named(&node.ident, &node.attrs, node, refers);
+        syn::visit::visit_item_type(self, node);
+    }
+
+    fn visit_item_use(&mut self, node: &'ast ItemUse) {
+        let mut renames = Vec::new();
+        use_renames(&node.tree, &mut renames);
+        self.record(
+            None,
+            &node.attrs,
+            node.span(),
+            None,
+            ItemKind::Use { renames },
+        );
+        syn::visit::visit_item_use(self, node);
+    }
+
+    fn visit_item_extern_crate(&mut self, node: &'ast ItemExternCrate) {
+        self.record(
+            None,
+            &node.attrs,
+            node.span(),
+            None,
+            ItemKind::Module("extern crate"),
+        );
+        syn::visit::visit_item_extern_crate(self, node);
+    }
+
+    fn visit_item_foreign_mod(&mut self, node: &'ast ItemForeignMod) {
+        self.record(
+            None,
+            &node.attrs,
+            node.span(),
+            Some(&node.brace_token),
+            ItemKind::Module("extern block"),
+        );
+        self.inner_attributes(&node.attrs);
+        syn::visit::visit_item_foreign_mod(self, node);
+    }
+
+    fn visit_foreign_item_fn(&mut self, node: &'ast ForeignItemFn) {
+        self.named(&node.sig.ident, &node.attrs, node, Refers::Nothing);
+        syn::visit::visit_foreign_item_fn(self, node);
+    }
+
+    fn visit_foreign_item_static(&mut self, node: &'ast ForeignItemStatic) {
+        self.named(&node.ident, &node.attrs, node, Refers::Nothing);
+        syn::visit::visit_foreign_item_static(self, node);
+    }
+
+    fn visit_foreign_item_type(&mut self, node: &'ast ForeignItemType) {
+        self.named(&node.ident, &node.attrs, node, Refers::Nothing);
+        syn::visit::visit_foreign_item_type(self, node);
+    }
+
+    fn visit_foreign_item_macro(&mut self, node: &'ast ForeignItemMacro) {
+        if let Some(segment) = node.mac.path.segments.last() {
+            self.named(&segment.ident, &node.attrs, node, Refers::Nothing);
+        }
+        syn::visit::visit_foreign_item_macro(self, node);
+    }
+
+    fn visit_impl_item_const(&mut self, node: &'ast ImplItemConst) {
+        let refers = Refers::Value(idents(node.expr.to_token_stream()));
+        self.named(&node.ident, &node.attrs, node, refers);
+        syn::visit::visit_impl_item_const(self, node);
+    }
+
+    fn visit_impl_item_type(&mut self, node: &'ast ImplItemType) {
+        self.named(&node.ident, &node.attrs, node, Refers::Nothing);
+        syn::visit::visit_impl_item_type(self, node);
+    }
+
+    fn visit_impl_item_macro(&mut self, node: &'ast ImplItemMacro) {
+        if let Some(segment) = node.mac.path.segments.last() {
+            self.named(&segment.ident, &node.attrs, node, Refers::Nothing);
+        }
+        syn::visit::visit_impl_item_macro(self, node);
+    }
+
+    fn visit_trait_item_const(&mut self, node: &'ast TraitItemConst) {
+        let refers = node.default.as_ref().map_or(Refers::Nothing, |(_, expr)| {
+            Refers::Value(idents(expr.to_token_stream()))
+        });
+        self.named(&node.ident, &node.attrs, node, refers);
+        syn::visit::visit_trait_item_const(self, node);
+    }
+
+    fn visit_trait_item_type(&mut self, node: &'ast TraitItemType) {
+        self.named(&node.ident, &node.attrs, node, Refers::Nothing);
+        syn::visit::visit_trait_item_type(self, node);
+    }
+
+    fn visit_trait_item_macro(&mut self, node: &'ast TraitItemMacro) {
+        if let Some(segment) = node.mac.path.segments.last() {
+            self.named(&segment.ident, &node.attrs, node, Refers::Nothing);
+        }
+        syn::visit::visit_trait_item_macro(self, node);
+    }
+
     fn visit_item_impl(&mut self, node: &'ast ItemImpl) {
+        self.record(
+            None,
+            &node.attrs,
+            node.span(),
+            Some(&node.brace_token),
+            ItemKind::Module("impl"),
+        );
         let self_type = type_name(&node.self_ty);
         let segment = match &node.trait_ {
             Some((_, trait_path, _)) => {
@@ -315,11 +718,27 @@ impl<'ast> Visit<'ast> for Indexer<'_> {
             }
             None => self_type,
         };
-        self.within(segment, |this| syn::visit::visit_item_impl(this, node));
+        self.within(segment, |this| {
+            this.inner_attributes(&node.attrs);
+            syn::visit::visit_item_impl(this, node);
+        });
     }
 
     fn visit_item_trait(&mut self, node: &'ast ItemTrait) {
-        self.within(node.ident.to_string(), |this| {
+        let name = node.ident.to_string();
+        let kind = ItemKind::Named {
+            name: name.clone(),
+            refers: Refers::Nothing,
+        };
+        self.record(
+            Some(&name),
+            &node.attrs,
+            node.span(),
+            Some(&node.brace_token),
+            kind,
+        );
+        self.within(name, |this| {
+            this.inner_attributes(&node.attrs);
             syn::visit::visit_item_trait(this, node);
         });
     }
@@ -328,7 +747,7 @@ impl<'ast> Visit<'ast> for Indexer<'_> {
         let name = node.ident.to_string();
         // An absolute `#[path]` is refused, as the mutation visitor refuses it.
         let path_attribute = find_path_attribute(&node.attrs).ok().flatten();
-        if node.content.is_some() {
+        if let Some((braces, _)) = &node.content {
             let dir = normalize(
                 &self
                     .mod_dir()
@@ -336,11 +755,30 @@ impl<'ast> Visit<'ast> for Indexer<'_> {
             );
             self.mod_dirs.push(dir);
             self.modules.push(name.clone());
-            self.within(name, |this| syn::visit::visit_item_mod(this, node));
+            // An inline module's header and attributes are in the module itself.
+            self.record(
+                None,
+                &node.attrs,
+                node.span(),
+                Some(braces),
+                ItemKind::Module("mod"),
+            );
+            self.within(name, |this| {
+                this.inner_attributes(&node.attrs);
+                syn::visit::visit_item_mod(this, node);
+            });
             self.modules.pop();
             self.mod_dirs.pop();
             return;
         }
+        self.record(
+            None,
+            &node.attrs,
+            node.span(),
+            None,
+            ItemKind::Module("mod"),
+        );
+        syn::visit::visit_item_mod(self, node);
         let (file, mod_dir) = if let Some(path) = path_attribute {
             // At a file's top level `#[path]` is relative to the file's directory;
             // inside an inline module, to that module's directory.
@@ -374,6 +812,7 @@ impl<'ast> Visit<'ast> for Indexer<'_> {
     }
 
     fn visit_item_macro(&mut self, node: &'ast ItemMacro) {
+        self.record(None, &node.attrs, node.span(), None, ItemKind::Macro);
         // `include!` reads its file relative to the file it is written in, and the
         // file's items join the module the invocation is in.
         if node.mac.path.is_ident("include")
@@ -392,6 +831,51 @@ impl<'ast> Visit<'ast> for Indexer<'_> {
             });
         }
         syn::visit::visit_item_macro(self, node);
+    }
+}
+
+/// The first line of an item spanning `span`: its first attribute's or doc comment's,
+/// since `syn` spans start at the item's first token after its attributes.
+fn first_line(attrs: &[Attribute], span: proc_macro2::Span) -> usize {
+    attrs
+        .iter()
+        .map(|attr| attr.span().start().line)
+        .chain([span.start().line])
+        .min()
+        .expect("the chain holds the item's own line")
+}
+
+/// Every identifier in `tokens`, in groups too, so macro bodies count.
+fn idents(tokens: TokenStream) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    let mut streams = vec![tokens];
+    while let Some(stream) = streams.pop() {
+        for tree in stream {
+            match tree {
+                TokenTree::Ident(ident) => {
+                    found.insert(ident.to_string());
+                }
+                TokenTree::Group(group) => streams.push(group.stream()),
+                TokenTree::Punct(_) | TokenTree::Literal(_) => {}
+            }
+        }
+    }
+    found
+}
+
+/// Each `name as rename` of a `use` tree.
+fn use_renames(tree: &UseTree, renames: &mut Vec<(String, String)>) {
+    match tree {
+        UseTree::Path(path) => use_renames(&path.tree, renames),
+        UseTree::Rename(rename) => {
+            renames.push((rename.ident.to_string(), rename.rename.to_string()));
+        }
+        UseTree::Group(group) => {
+            for tree in &group.items {
+                use_renames(tree, renames);
+            }
+        }
+        UseTree::Name(_) | UseTree::Glob(_) => {}
     }
 }
 

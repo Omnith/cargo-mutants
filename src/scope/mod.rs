@@ -10,9 +10,14 @@
 
 pub(crate) mod diff;
 pub(crate) mod lines;
+pub(crate) mod resolve;
 #[cfg(test)]
 mod test_util;
 pub(crate) mod tree;
+
+use std::collections::BTreeSet;
+
+use camino::Utf8PathBuf;
 
 /// An input the selection rules can't resolve, so every mutant runs. It is recorded as
 /// the `full` reason's `input`.
@@ -23,6 +28,16 @@ pub(crate) enum FullInput {
     /// A file whose base text the diff can't rebuild: a `.rs` patch with no hunks, or a
     /// hunk whose head lines differ from the tree at its stated range.
     BaseText { file: String },
+    /// A changed `cfg` or `cfg_attr` attribute line, which turns items on or off with no
+    /// item changing.
+    CfgChanged { file: String, line: usize },
+    /// A changed line that is not blank and not a comment, which no item holds.
+    UnheldLine { file: String, line: usize },
+    /// A renamed `.rs` file, whose base side the head's path can't resolve.
+    RenamedFile {
+        file: String,
+        base_path: Utf8PathBuf,
+    },
 }
 
 impl FullInput {
@@ -31,6 +46,47 @@ impl FullInput {
         match self {
             FullInput::Parse { .. } => "parse",
             FullInput::BaseText { .. } => "base_text",
+            FullInput::CfgChanged { .. } => "cfg_changed",
+            FullInput::UnheldLine { .. } => "unheld_line",
+            FullInput::RenamedFile { .. } => "renamed_file",
         }
+    }
+}
+
+/// What the compiled probe measured about where coverage lands for code a
+/// `macro_rules!` invocation generates (`docs/work/coverage-scope/design.md`, Measured 16).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Probed {
+    /// A `macro_rules!`-generated function's coverage overlaps its invocation.
+    pub macro_at_invocation: bool,
+    /// It lies inside the `macro_rules!` definition.
+    pub macro_at_definition: bool,
+}
+
+/// Method names that code outside the workspace also defines, so a call by that name
+/// may reach that code rather than the workspace's.
+///
+/// Read from a word-bounded `fn <name>` in any dependency's source, or in the standard
+/// library's source under `<sysroot>/lib/rustlib/src/rust/library`, which `rust-src`
+/// installs. Without that directory every name is ambiguous (design, Part 1, probe (c)).
+///
+/// The caller rule reads it. Until that rule is built, this holds the names it is given.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ForeignNames {
+    /// The names, or `None` when no source was read and every name is ambiguous.
+    names: Option<BTreeSet<String>>,
+}
+
+impl ForeignNames {
+    /// Foreign names already known, for tests and for a caller that has read them.
+    pub(crate) fn from_names<const N: usize>(names: [&str; N]) -> ForeignNames {
+        ForeignNames {
+            names: Some(names.into_iter().map(str::to_owned).collect()),
+        }
+    }
+
+    /// No source was read, so every method name is ambiguous.
+    pub(crate) fn unknown() -> ForeignNames {
+        ForeignNames { names: None }
     }
 }

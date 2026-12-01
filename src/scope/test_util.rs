@@ -5,8 +5,10 @@ use std::collections::BTreeSet;
 use camino::{Utf8Path, Utf8PathBuf};
 use similar::TextDiff;
 
-use super::FullInput;
+use super::diff::Changes;
+use super::resolve::{Resolution, resolve};
 use super::tree::{CrateRoot, Tree};
+use super::{ForeignNames, FullInput, Probed};
 
 /// A tree of `files`, path and text. Each `src/lib.rs` is the root of a library crate
 /// named for its package directory, or `p` at the top, each `tests/<name>.rs` the root
@@ -57,7 +59,6 @@ fn crate_root(path: &Utf8Path) -> Option<CrateRoot> {
 }
 
 /// A set of owned strings, for comparing with a resolution's marks.
-#[expect(dead_code, reason = "the resolution tests of later tasks use it")]
 pub(crate) fn set<const N: usize>(items: [&str; N]) -> BTreeSet<String> {
     items.into_iter().map(str::to_owned).collect()
 }
@@ -69,4 +70,69 @@ pub(crate) fn unified(path: &str, base: &str, head: &str) -> String {
         .unified_diff()
         .header(&format!("a/{path}"), &format!("b/{path}"))
         .to_string()
+}
+
+/// Resolve the change from the tree `base` to the tree `head`, with the method names of
+/// a typical `std` as foreign, and no macro coverage probed.
+pub(crate) fn resolved(base: &[(&str, &str)], head: &[(&str, &str)]) -> Resolution {
+    resolved_with(base, head, &default_foreign())
+}
+
+/// The same, with the foreign method names given.
+pub(crate) fn resolved_with(
+    base: &[(&str, &str)],
+    head: &[(&str, &str)],
+    foreign: &ForeignNames,
+) -> Resolution {
+    resolve_both(base, head, foreign, NOT_PROBED)
+}
+
+/// The same, with the macro coverage given.
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "the plan's macro tests pass `&Probed`"
+)]
+pub(crate) fn resolved_probed(
+    base: &[(&str, &str)],
+    head: &[(&str, &str)],
+    probed: &Probed,
+) -> Resolution {
+    resolve_both(base, head, &default_foreign(), *probed)
+}
+
+/// Neither place a probe could find macro coverage.
+const NOT_PROBED: Probed = Probed {
+    macro_at_invocation: false,
+    macro_at_definition: false,
+};
+
+fn default_foreign() -> ForeignNames {
+    ForeignNames::from_names(["len", "clone", "to_string", "fmt", "drop"])
+}
+
+/// Build both trees, diff every path either one names, and resolve the diff.
+fn resolve_both(
+    base: &[(&str, &str)],
+    head: &[(&str, &str)],
+    foreign: &ForeignNames,
+    probed: Probed,
+) -> Resolution {
+    let text_of = |files: &[(&str, &str)], path: &str| {
+        files
+            .iter()
+            .find(|(p, _)| *p == path)
+            .map_or("", |(_, text)| *text)
+            .to_owned()
+    };
+    let paths = base
+        .iter()
+        .chain(head)
+        .map(|(path, _)| *path)
+        .collect::<BTreeSet<_>>();
+    let diff = paths
+        .iter()
+        .map(|path| unified(path, &text_of(base, path), &text_of(head, path)))
+        .collect::<String>();
+    let changes = Changes::parse(&diff).unwrap();
+    resolve(&tree(base), &tree(head), &changes, foreign, &probed)
 }
