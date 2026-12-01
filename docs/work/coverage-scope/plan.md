@@ -4457,7 +4457,7 @@ git commit -m 'Baseline only the plan tests in a scoped run, and prove any other
 
 **Files:** modify `src/schemata/coverage/collect.rs`, `src/schemata/mod.rs`, `tests/main.rs`.
 
-- [ ] **Step 1: write the failing test.**
+- [x] **Step 1: write the failing test.**
 
 ```rust
 #[test]
@@ -4505,9 +4505,11 @@ fn coverage_scope_run_collects_coverage_only_for_changed_new_and_marked_tests_in
 }
 ```
 
-- [ ] **Step 2: watch it fail.** Expected: `collection.tests` is the whole suite. Count: 1.
+- [x] **Step 2: watch it fail.** Expected: `collection.tests` is the whole suite. Count: 1.
+  Batch G: the filter `test(/^coverage_scope_run_collects/)` matched 1. It failed at
+  `main.rs:5706` on `collection.tests`, `left: 8`, `right: 2`.
 
-- [ ] **Step 3: implement.** `collect` (`collect.rs:261`) takes the test cases to run. In a scoped
+- [x] **Step 3: implement.** `collect` (`collect.rs:261`) takes the test cases to run. In a scoped
   run they are the changed tests, the tests the map does not list, and the marked tests, matched
   by binary identity, source and name. A scoped run always collects when `llvm-tools` is present
   (Task 15). Each embedded mutant's plan is its plan in the map plus the
@@ -4516,7 +4518,18 @@ fn coverage_scope_run_collects_coverage_only_for_changed_new_and_marked_tests_in
   collection gives every selected mutant `NoCoverage`, as today (`:1164`).
   `scope.front_half.collected_tests` records the count.
 
-- [ ] **Step 4: watch it pass. Step 5: commit.**
+**Departures, Batch G, Task 18.**
+
+| Departure | Why |
+|---|---|
+| The marked tests are the map's tests a mark reached. `select_located` returns them in `Located.marked_tests`, and `ScopeRecord.marked_tests` holds them. A changed test is one of them, because its own function's mark reaches it. The internal enum that was `Located` is `Position` | a test's identity in the map is its selection and its index there |
+| `collect` takes `wanted: Option<&Wanted>`, a function of the selection's `cargo test` argv and the test's `TestKey`. A test the map does not list, or one a mark reached, is collected. A test it leaves out is still in its selection's coverage, passed and with nothing executed, so that a plan can name it | `Plan::Selected` indexes the selection's coverage tests |
+| `TestKey` in `map.rs`: package directory, target, source and name, as the map writer derives them. The writer and `collect` share it | the plan's "matched by binary identity, source and name" |
+| `scoped_plan`: a `tests` plan at the map, those of its tests that passed alone, plus the collected tests that execute the mutant. A `none` plan keeps the collected plan. Any other mutant that no collected test executes runs the full suite as `NoCoverage` | the plan names the `tests` case and the no-plan case only |
+| `collect` lost its trailing `debug!` to `CollectionReport::trace`, and its case split to `wanted_cases` and `left_out_run` | `clippy::too_many_lines` |
+| The commit includes `src/schemata/coverage/map.rs`, `src/scope/mod.rs` and `src/scope/select.rs` | the rows above |
+
+- [x] **Step 4: watch it pass. Step 5: commit.** Batch G: 1 passed.
 
 ```
 cargo fmt --all && cargo clippy --all-targets --all-features -- -D warnings

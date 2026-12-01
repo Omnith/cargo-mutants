@@ -300,6 +300,8 @@ pub(crate) struct ScopeRecord {
     /// Each mutant's index in the map's `mutants`, by its name with its line and column,
     /// for those the map holds at the same position and with the same description.
     pub at_map: HashMap<String, usize>,
+    /// The map's tests a mark reached, by their selection's index and their index there.
+    pub marked_tests: BTreeSet<(usize, u32)>,
 }
 
 /// The record of a scoped run, as `schemata.json` → `scope` holds it.
@@ -333,6 +335,9 @@ pub(crate) struct FrontHalf {
     /// seconds.
     pub lazy_baselines: usize,
     pub lazy_baseline_seconds: f64,
+    /// Step (c): the tests coverage was collected for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub collected_tests: Option<usize>,
 }
 
 /// Where a front-half answer came from.
@@ -454,6 +459,7 @@ pub(crate) fn scope_mutants(
         method_callers: None,
         base: None,
         at_map: HashMap::new(),
+        marked_tests: BTreeSet::new(),
     };
     let mut marks = 0;
     let map = match read {
@@ -486,7 +492,7 @@ pub(crate) fn scope_mutants(
                         marks = found.len();
                     }
                     let candidates = mutants.iter().map(candidate).collect::<Vec<_>>();
-                    let (selection, located) = select_located(
+                    let located = select_located(
                         &candidates,
                         &resolution,
                         &changes,
@@ -496,10 +502,11 @@ pub(crate) fn scope_mutants(
                     );
                     record.at_map = mutants
                         .iter()
-                        .zip(located)
+                        .zip(located.at_map)
                         .filter_map(|(mutant, index)| Some((mutant.name(true), index?)))
                         .collect();
-                    selection
+                    record.marked_tests = located.marked_tests;
+                    located.selection
                 }
             };
             record.base = Some(map);

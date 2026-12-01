@@ -41,6 +41,7 @@ use tracing::{debug, info, warn};
 
 use super::listing::{LIST_ARGS, listed_tests};
 use super::llvm::{executed_functions, instrumented_rustc_args, mapped_functions};
+use super::map::TestKey;
 use super::{
     CollectedRun, FunctionNames, Isolated, NameId, SelectionCoverage, TestCase, TestRun,
     UnobservedFiles, runs_doctests, tree_roots,
@@ -240,6 +241,25 @@ pub(crate) struct CollectionReport {
 }
 
 impl CollectionReport {
+    /// Emit `schemata.coverage.collect.done`.
+    fn trace(&self) {
+        debug!(
+            seconds = self.total_seconds,
+            build_and_list_seconds = self.build_and_list_seconds,
+            run_tests_seconds = self.run_tests_seconds,
+            export_seconds = self.export_seconds,
+            tests = self.tests,
+            doctests = self.doctests,
+            results = ?self.isolated_results,
+            executed_entries = self.executed_entries,
+            executed_names = self.executed_names,
+            executed_name_bytes = self.executed_name_bytes,
+            mapped_functions = self.mapped_functions,
+            unattributed_functions = self.unattributed_functions,
+            "schemata.coverage.collect.done"
+        );
+    }
+
     /// Count the runs of one selection's tests, which executed functions in `names`.
     fn add_runs(&mut self, runs: &[CollectedRun], names: &FunctionNames) {
         self.tests += runs.len();
@@ -261,13 +281,21 @@ pub(crate) fn isolated_workers() -> usize {
     thread::available_parallelism().map_or(1, usize::from)
 }
 
+/// Which tests to collect coverage for: given a selection's `cargo test` arguments and a
+/// test, true to run it. A test it leaves out is still listed in its selection's
+/// coverage, so that a plan can name it, but it executed nothing as far as coverage knows.
+pub(crate) type Wanted<'w> = dyn Fn(&[String], &TestKey) -> bool + Sync + 'w;
+
 /// Collect coverage for each selection, in the runner's build directory, which must
 /// hold the unmutated source.
+///
+/// With `wanted`, step (c) of a scoped run, only the tests it wants are run.
 pub(crate) fn collect(
     runner: &Runner,
     selections: &[PackageSelection],
     tools: &LlvmTools,
     unobserved_files: UnobservedFiles,
+    wanted: Option<&Wanted>,
 ) -> Result<(Vec<Collected>, CollectionReport)> {
     let start = Instant::now();
     let build_dir = runner.build_dir.path();
@@ -307,10 +335,17 @@ pub(crate) fn collect(
             .filter(|(command, _)| runs_doctests(command))
             .map(|(_, tests)| tests.len())
             .sum();
-        let cases = test_cases(&commands, listed);
+        let (cases, left_out) = wanted_cases(
+            test_cases(&commands, listed),
+            &commands,
+            &sources,
+            &roots,
+            &key,
+            wanted,
+        );
         let phase_start = Instant::now();
         let names = Mutex::new(FunctionNames::default());
-        let runs = run_tests(
+        let mut runs = run_tests(
             runner,
             tools,
             &commands,
@@ -329,6 +364,7 @@ pub(crate) fn collect(
         report.mapped_functions += functions.len();
         report.doctests += doctests;
         report.add_runs(&runs, &names);
+        runs.extend(left_out.into_iter().map(left_out_run));
         let coverage = SelectionCoverage::new(&functions, &names, runs, doctests)
             .with_unobserved_files(unobserved_files);
         let unattributed = coverage.unattributed_functions();
@@ -348,21 +384,7 @@ pub(crate) fn collect(
         });
     }
     report.total_seconds = start.elapsed().as_secs_f64();
-    debug!(
-        seconds = report.total_seconds,
-        build_and_list_seconds = report.build_and_list_seconds,
-        run_tests_seconds = report.run_tests_seconds,
-        export_seconds = report.export_seconds,
-        tests = report.tests,
-        doctests = report.doctests,
-        results = ?report.isolated_results,
-        executed_entries = report.executed_entries,
-        executed_names = report.executed_names,
-        executed_name_bytes = report.executed_name_bytes,
-        mapped_functions = report.mapped_functions,
-        unattributed_functions = report.unattributed_functions,
-        "schemata.coverage.collect.done"
-    );
+    report.trace();
     Ok((collected, report))
 }
 
@@ -483,6 +505,42 @@ fn test_cases(commands: &[ReplayCommand], listed: Vec<Vec<String>>) -> Vec<TestC
                 .map(move |name| TestCase { command, name })
         })
         .collect()
+}
+
+/// `cases` split into those `wanted` wants, all of them without it, and the rest.
+fn wanted_cases(
+    cases: Vec<TestCase>,
+    commands: &[ReplayCommand],
+    sources: &[Option<Utf8PathBuf>],
+    roots: &[Utf8PathBuf],
+    key: &[String],
+    wanted: Option<&Wanted>,
+) -> (Vec<TestCase>, Vec<TestCase>) {
+    let Some(wanted) = wanted else {
+        return (cases, Vec::new());
+    };
+    cases.into_iter().partition(|case| {
+        let test = TestKey::of_case(
+            &commands[case.command],
+            roots,
+            sources[case.command].as_deref(),
+            case.name.as_deref(),
+        );
+        wanted(key, &test)
+    })
+}
+
+/// A test that was not run, listed so that a plan can name it. It executed nothing as
+/// far as coverage knows.
+fn left_out_run(case: TestCase) -> CollectedRun {
+    CollectedRun {
+        run: TestRun {
+            case,
+            seconds: 0.0,
+            result: Isolated::Passed,
+        },
+        executed: Vec::new(),
+    }
 }
 
 /// Run each test alone, in parallel, and read which functions it executed, adding

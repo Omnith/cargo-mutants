@@ -60,10 +60,12 @@ use jiff::Timestamp;
 use serde::Serialize;
 use tracing::{debug, error, info, warn};
 
-use self::coverage::collect::{Collected, CollectionReport, LlvmTools, collect, isolated_workers};
+use self::coverage::collect::{
+    Collected, CollectionReport, LlvmTools, Wanted, collect, isolated_workers,
+};
 use self::coverage::decision::{CostInputs, Decision, decide, mutant_seconds, rebuild_seconds};
 use self::coverage::map::{
-    COVERAGE_JSON, CoverageMap, MapInputs, MapPlan, MutantInput, TestedBy, build_map,
+    COVERAGE_JSON, CoverageMap, MapInputs, MapPlan, MutantInput, TestKey, TestedBy, build_map,
     relative_to_any, write_map,
 };
 use self::coverage::{
@@ -1282,6 +1284,12 @@ pub(crate) fn test_mutants(
     let collected = match (&llvm_tools, collect_coverage) {
         (Some(tools), true) => {
             let mut summary = SelectionSummary::new(confirm, unobserved_files);
+            // Step (c): a scoped run collects only the tests the map can't answer for.
+            let wanted = scope.zip(base_map).map(|(scope, map)| {
+                move |key: &[String], test: &TestKey| {
+                    wanted_test(map, &scope.marked_tests, key, test)
+                }
+            });
             let collected = collect_in_copy(
                 &runner,
                 workspace,
@@ -1289,7 +1297,14 @@ pub(crate) fn test_mutants(
                 tools,
                 &mut summary,
                 unobserved_files,
+                wanted.as_ref().map(|wanted| wanted as &Wanted),
             )?;
+            if let (Some(front_half), Some(collection)) = (
+                report.scope.as_mut().map(|scope| &mut scope.front_half),
+                summary.collection.as_ref(),
+            ) {
+                front_half.collected_tests = Some(collection.tests);
+            }
             report.test_selection = Some(summary);
             Some(collected)
         }
@@ -1310,12 +1325,28 @@ pub(crate) fn test_mutants(
         });
     if let Some(selector) = &selector {
         for item in &mut work {
-            item.plan = Some(match selector.coverage[item.selection] {
+            let collected_plan = match selector.coverage[item.selection] {
                 Some(coverage) => coverage.plan(
                     &item.mutant.source_file.tree_relative_path,
                     item.mutant.span,
                 ),
                 None => Plan::FullSuite(FullSuiteReason::NoCoverage),
+            };
+            item.plan = Some(match scope.zip(base_map) {
+                Some((scope, map)) => scoped_plan(
+                    collected_plan,
+                    map,
+                    scope.at_map.get(&item.mutant.name(true)).copied(),
+                    // Only coverage this run can use names the tests.
+                    selector.coverage[item.selection].and(collected.as_deref().and_then(
+                        |collected| {
+                            collected
+                                .iter()
+                                .find(|c| c.key == selection_keys[item.selection])
+                        },
+                    )),
+                ),
+                None => collected_plan,
             });
         }
         if let Some(summary) = report.test_selection.as_mut() {
@@ -1608,6 +1639,7 @@ fn collect_in_copy(
     tools: &LlvmTools,
     summary: &mut SelectionSummary,
     unobserved_files: UnobservedFiles,
+    wanted: Option<&Wanted>,
 ) -> Result<Vec<Collected>> {
     debug!(
         selections = selections.len(),
@@ -1630,8 +1662,13 @@ fn collect_in_copy(
             exclusive: RwLock::new(()),
             ..*runner
         };
-        let (collected, mut collection) =
-            collect(&coverage_runner, selections, tools, unobserved_files)?;
+        let (collected, mut collection) = collect(
+            &coverage_runner,
+            selections,
+            tools,
+            unobserved_files,
+            wanted,
+        )?;
         collection.copy_seconds = copy_seconds;
         collection.total_seconds += copy_seconds;
         Ok((collected, collection))
@@ -2044,6 +2081,81 @@ fn add_map_known_tests(
                 .filter_map(|test| test.name.clone());
             known_tests.add_names(options, key, passed);
         }
+    }
+}
+
+/// True if coverage is collected for `test` of the selection run by `key`, in a scoped
+/// run: a test the map does not list, or one a mark reached. The map answers for the rest.
+fn wanted_test(
+    map: &CoverageMap,
+    marked_tests: &BTreeSet<(usize, u32)>,
+    key: &[String],
+    test: &TestKey,
+) -> bool {
+    let Some(selection) = map.selections.iter().position(|s| s.key == key) else {
+        return true;
+    };
+    match map.selections[selection]
+        .tests
+        .iter()
+        .position(|at_map| TestKey::of_map(at_map) == *test)
+    {
+        None => true,
+        Some(index) => {
+            u32::try_from(index).is_ok_and(|index| marked_tests.contains(&(selection, index)))
+        }
+    }
+}
+
+/// A scoped run's plan for a mutant: its plan in the map, at index `at_map` of the map's
+/// mutants, plus the tests whose coverage, collected in this run, executes it.
+///
+/// A mutant with no plan in the map, or an `all` plan, and no collected test that
+/// executes it runs every test, because a test this run did not collect may reach it.
+fn scoped_plan(
+    collected_plan: Plan,
+    map: &CoverageMap,
+    at_map: Option<usize>,
+    collected: Option<&Collected>,
+) -> Plan {
+    let at_map = at_map.map(|index| &map.mutants[index]);
+    let from_map = match (at_map.map(|m| (&m.plan, m.selection)), collected) {
+        (Some((MapPlan::Tests(tests), Some(selection))), Some(collected)) => {
+            let tests = tests
+                .iter()
+                .filter_map(|&test| map.selections[selection].tests.get(test as usize))
+                .filter(|test| test.result == Isolated::Passed)
+                .map(TestKey::of_map)
+                .collect::<HashSet<_>>();
+            Some(
+                collected
+                    .coverage
+                    .tests()
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, run)| {
+                        tests.contains(&TestKey::of_case(
+                            &collected.commands[run.case.command],
+                            &collected.roots,
+                            collected.sources[run.case.command].as_deref(),
+                            run.case.name.as_deref(),
+                        ))
+                    })
+                    .map(|(index, _)| index)
+                    .collect_vec(),
+            )
+        }
+        _ => None,
+    };
+    match (collected_plan, from_map) {
+        (Plan::Selected(selected), Some(from_map)) => {
+            Plan::Selected(selected.into_iter().chain(from_map).unique().collect())
+        }
+        (_, Some(from_map)) if !from_map.is_empty() => Plan::Selected(from_map),
+        (Plan::Selected(selected), None) => Plan::Selected(selected),
+        // The map's `none`: no test reached it there, and no collected test does here.
+        (plan, None) if at_map.is_some_and(|m| m.plan == MapPlan::None) => plan,
+        _ => Plan::FullSuite(FullSuiteReason::NoCoverage),
     }
 }
 

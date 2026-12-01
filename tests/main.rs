@@ -5677,6 +5677,51 @@ fn coverage_scope_run_retests_missed_mutants_classically_when_an_env_cleared_exe
 }
 
 #[test]
+fn coverage_scope_run_collects_coverage_only_for_changed_new_and_marked_tests_in_coverage_scope_tree()
+ {
+    if !llvm_tools_available(
+        "coverage_scope_run_collects_coverage_only_for_changed_new_and_marked_tests_in_coverage_scope_tree",
+    ) {
+        return;
+    }
+    let tmp = copy_of_testdata("coverage_scope");
+    let map = coverage_scope_base_map(tmp.path(), &[]);
+    let diff = coverage_scope_diff(
+        tmp.path(),
+        &[coverage_scope_edit(
+            tmp.path(),
+            "app/src/lib.rs",
+            // No line endings in the search strings: Windows CI checks testdata out with CRLF.
+            &[
+                ("a + b", "b + a"),
+                (
+                    "use super::*;",
+                    "use super::*;\n\n    #[test]\n    fn add_large_numbers() {\n        assert_eq!(add(200, 300), 500);\n    }",
+                ),
+            ],
+        )],
+    );
+    coverage_scope_run(tmp.path(), &diff, &map).assert().code(0);
+    let report = coverage_scope_report(tmp.path());
+    // `add_small_numbers` executed the changed `add`, and `add_large_numbers` is new.
+    assert_eq!(
+        report["test_selection"]["collection"]["tests"], 2,
+        "{report:#}"
+    );
+    let add_mutants = report["mutant_tests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| t["name"].as_str().unwrap().contains("add"))
+        .collect_vec();
+    assert!(!add_mutants.is_empty(), "{report:#}");
+    for test in add_mutants {
+        // On the changed line, so no plan at the map: the two collected tests run it.
+        assert_eq!(test["selection"]["selected_tests"], 2, "{test:#}");
+    }
+}
+
+#[test]
 fn test_selection_coverage_outcomes_match_classic_in_test_selection_coverage_tree() {
     if !llvm_tools_available(
         "test_selection_coverage_outcomes_match_classic_in_test_selection_coverage_tree",

@@ -61,12 +61,23 @@ pub(crate) fn select(
     base: &Tree,
     packages: &Packages,
 ) -> Selection {
-    select_located(candidates, resolution, changes, map, base, packages).0
+    select_located(candidates, resolution, changes, map, base, packages).selection
 }
 
-/// As [`select`], with each candidate's mutant in the map, by its index in
-/// `map.mutants`, or `None` for a candidate on a line the diff or a change since the
-/// map touched, or one the map does not hold.
+/// A selection, with what the front half of the run reads from it.
+#[derive(Debug)]
+pub(crate) struct Located {
+    pub selection: Selection,
+    /// Each candidate's mutant in the map, by its index in `map.mutants`, or `None` for a
+    /// candidate on a line the diff or a change since the map touched, or one the map
+    /// does not hold.
+    pub at_map: Vec<Option<usize>>,
+    /// The map's tests a mark reached, by their selection's index and their index there.
+    pub marked_tests: BTreeSet<(usize, u32)>,
+}
+
+/// As [`select`], with each candidate's mutant in the map and the tests the marks
+/// reached.
 pub(crate) fn select_located(
     candidates: &[Candidate],
     resolution: &Resolution,
@@ -74,35 +85,42 @@ pub(crate) fn select_located(
     map: &CoverageMap,
     base: &Tree,
     packages: &Packages,
-) -> (Selection, Vec<Option<usize>>) {
+) -> Located {
     let selector = Selector::new(map, base, packages);
-    let located = candidates
+    let at_map = candidates
         .iter()
         .map(|candidate| match selector.locate(candidate, changes) {
-            Ok(Located::At(index)) => Some(index),
+            Ok(Position::At(index)) => Some(index),
             _ => None,
         })
         .collect();
-    let marks = match resolution {
-        Resolution::Unresolved(input) => return (Selection::Full(input.clone()), located),
-        Resolution::Marked(marks) => marks,
+    let mut marked_tests = BTreeSet::new();
+    let selection = match resolution {
+        Resolution::Unresolved(input) => Selection::Full(input.clone()),
+        Resolution::Marked(marks) => {
+            let selected = selector.hunks(changes).and_then(|()| {
+                let reached = selector.reach(marks)?;
+                marked_tests = reached.tests.keys().copied().collect();
+                candidates
+                    .iter()
+                    .map(|candidate| selector.reason(candidate, changes, &reached))
+                    .collect::<Result<Vec<_>, _>>()
+            });
+            match selected {
+                Ok(reasons) => Selection::Scoped(reasons),
+                Err(input) => Selection::Full(input),
+            }
+        }
     };
-    let selected = selector.hunks(changes).and_then(|()| {
-        let reached = selector.reach(marks)?;
-        candidates
-            .iter()
-            .map(|candidate| selector.reason(candidate, changes, &reached))
-            .collect::<Result<Vec<_>, _>>()
-    });
-    let selection = match selected {
-        Ok(reasons) => Selection::Scoped(reasons),
-        Err(input) => Selection::Full(input),
-    };
-    (selection, located)
+    Located {
+        selection,
+        at_map,
+        marked_tests,
+    }
 }
 
 /// Where a candidate is, as the map sees it.
-enum Located {
+enum Position {
     /// On a line the diff changed.
     InDiff,
     /// On a line with no counterpart in the map's tree.
@@ -462,7 +480,7 @@ impl<'a> Selector<'a> {
 
     /// Where `candidate` is, as the map sees it: on a changed line, or the map's mutant
     /// at its position mapped to the map's tree, with its description.
-    fn locate(&self, candidate: &Candidate, changes: &Changes) -> Result<Located, FullInput> {
+    fn locate(&self, candidate: &Candidate, changes: &Changes) -> Result<Position, FullInput> {
         let file = candidate.file.as_path();
         let lines = candidate.span.start.line..=candidate.span.end.line;
         let in_diff = changes
@@ -471,7 +489,7 @@ impl<'a> Selector<'a> {
             .find(|change| change.path == file)
             .is_some_and(|change| lines.clone().any(|line| change.head_lines.contains(&line)));
         if in_diff {
-            return Ok(Located::InDiff);
+            return Ok(Position::InDiff);
         }
         let line_map = self.lines.get(file);
         let at_map = lines
@@ -482,7 +500,7 @@ impl<'a> Selector<'a> {
             })
             .collect::<Option<Vec<_>>>();
         let Some(at_map) = at_map else {
-            return Ok(Located::ChangedSinceMap);
+            return Ok(Position::ChangedSinceMap);
         };
         let span = Span::quad(
             at_map[0],
@@ -502,7 +520,7 @@ impl<'a> Selector<'a> {
                     candidate.span.start.line, candidate.span.start.column, candidate.description
                 ),
             })
-            .map(Located::At)
+            .map(Position::At)
     }
 
     /// Why `candidate` runs, or `None`.
@@ -513,9 +531,9 @@ impl<'a> Selector<'a> {
         reached: &Reached,
     ) -> Result<Option<Reason>, FullInput> {
         let mutant = match self.locate(candidate, changes)? {
-            Located::InDiff => return Ok(Some(Reason::InDiff)),
-            Located::ChangedSinceMap => return Ok(Some(Reason::ChangedSinceMap)),
-            Located::At(index) => &self.map.mutants[index],
+            Position::InDiff => return Ok(Some(Reason::InDiff)),
+            Position::ChangedSinceMap => return Ok(Some(Reason::ChangedSinceMap)),
+            Position::At(index) => &self.map.mutants[index],
         };
         let file = candidate.file.as_path();
         Ok(match (&mutant.plan, mutant.selection) {

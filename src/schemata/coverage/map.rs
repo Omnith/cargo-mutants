@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use super::collect::Collected;
 use super::{FullSuiteReason, Isolated, Plan, binary_identity};
 use crate::outcome::{FailedTest, LabOutcome, SummaryOutcome};
+use crate::schemata::replay::ReplayCommand;
 use crate::scope::tree::Tree;
 use crate::span::Span;
 use crate::{Mutant, Options, Result};
@@ -116,6 +117,56 @@ pub(crate) struct MapTest {
     pub name: Option<String>,
     pub seconds: f64,
     pub result: Isolated,
+}
+
+/// What identifies a test across builds: [`MapTest`] without its run.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct TestKey {
+    pub package_dir: Option<String>,
+    pub target: String,
+    pub source: Option<String>,
+    pub name: Option<String>,
+}
+
+impl TestKey {
+    /// The test `name` of `command`, whose binary's target has `source`, in a tree named
+    /// by `roots` (see `tree_roots`).
+    pub(crate) fn of_case(
+        command: &ReplayCommand,
+        roots: &[Utf8PathBuf],
+        source: Option<&Utf8Path>,
+        name: Option<&str>,
+    ) -> TestKey {
+        let (package_dir, target) = binary_identity(command, roots);
+        let source = source.map(|source| {
+            let package_root = command
+                .env
+                .iter()
+                .find(|(key, _)| key == "CARGO_MANIFEST_DIR")
+                .map(|(_, dir)| Utf8Path::new(dir));
+            package_root
+                .and_then(|root| source.strip_prefix(root).ok())
+                .unwrap_or(source)
+                .as_str()
+                .replace('\\', "/")
+        });
+        TestKey {
+            package_dir: package_dir.map(str::to_owned),
+            target: target.to_owned(),
+            source,
+            name: name.map(str::to_owned),
+        }
+    }
+
+    /// The key of a map's test.
+    pub(crate) fn of_map(test: &MapTest) -> TestKey {
+        TestKey {
+            package_dir: test.package_dir.clone(),
+            target: test.target.clone(),
+            source: test.source.clone(),
+            name: test.name.clone(),
+        }
+    }
 }
 
 /// One instrumented function, where its code is, and which tests executed it.
@@ -474,24 +525,17 @@ fn map_selection(selection: &Collected, tree: &Tree) -> MapSelection {
         .iter()
         .map(|run| {
             let command = &selection.commands[run.case.command];
-            let (package_dir, target) = binary_identity(command, &selection.roots);
-            let source = selection.sources[run.case.command].as_ref().map(|source| {
-                let package_root = command
-                    .env
-                    .iter()
-                    .find(|(key, _)| key == "CARGO_MANIFEST_DIR")
-                    .map(|(_, dir)| Utf8Path::new(dir));
-                package_root
-                    .and_then(|root| source.strip_prefix(root).ok())
-                    .unwrap_or(source)
-                    .as_str()
-                    .replace('\\', "/")
-            });
+            let key = TestKey::of_case(
+                command,
+                &selection.roots,
+                selection.sources[run.case.command].as_deref(),
+                run.case.name.as_deref(),
+            );
             MapTest {
-                package_dir: package_dir.map(str::to_owned),
-                target: target.to_owned(),
-                source,
-                name: run.case.name.clone(),
+                package_dir: key.package_dir,
+                target: key.target,
+                source: key.source,
+                name: key.name,
                 seconds: run.seconds,
                 result: run.result,
             }
