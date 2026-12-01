@@ -1317,8 +1317,9 @@ cargo fmt --all && cargo clippy --all-targets --all-features -- -D warnings
 git commit -m 'Give the map each fallback mutant'"'"'s first failing test and each confirm-path killer' -- src/process.rs src/output.rs src/outcome.rs src/cargo.rs src/schemata/run.rs src/schemata/coverage/map.rs tests/main.rs
 ```
 
-- [ ] **Batch B end:** `df -h /System/Volumes/Data`, then the whole suite. Report counts, the
-  `SKIPPED` count, and each RED line.
+- [x] **Batch B end:** `df -h /System/Volumes/Data`, then the whole suite. Report counts, the
+  `SKIPPED` count, and each RED line. Batch B, at `7ec047a`, with 18 GiB free: 687 passed, 3 skipped
+  (`#[ignore]`d), 0 failed, `SKIPPED` 0. That is Batch A's 678 and the batch's 9 new tests.
 
 ---
 
