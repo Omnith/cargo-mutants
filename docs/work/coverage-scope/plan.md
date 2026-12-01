@@ -2559,8 +2559,10 @@ git add src/scope/typename.rs src/scope/paths.rs
 git commit -m 'Resolve a change to a derived type to the functions that name it or a type that holds it' -- src/scope/typename.rs src/scope/paths.rs src/scope/resolve.rs src/scope/tree.rs src/scope/mod.rs
 ```
 
-- [ ] **Batch D end:** `df -h /System/Volumes/Data`, then the whole suite. Report counts and each
-  RED line.
+- [x] **Batch D end:** `df -h /System/Volumes/Data`, then the whole suite. Report counts and each
+  RED line. Batch D, at `9a9744a`, with 22 GiB free: 713 passed, 3 skipped (`#[ignore]`d), 0
+  failed, `SKIPPED` 0. That is Batch C's 704 and the batch's 9 new tests: 2 in Task 9, and 7 in
+  Task 10 with its added test.
 
 ---
 
