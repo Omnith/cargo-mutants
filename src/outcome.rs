@@ -305,6 +305,19 @@ pub struct PhaseResult {
     pub process_status: Exit,
     /// What command was run, as an argv list.
     pub argv: Vec<String>,
+    /// For a test phase that failed, the test that failed first, if the log shows it.
+    /// It is not serialized, so `outcomes.json` does not change.
+    pub failed_test: Option<FailedTest>,
+}
+
+/// A test that failed for a mutant: its test binary and its name.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct FailedTest {
+    /// The test binary's file name without the hash.
+    pub target: String,
+    /// The source path of the binary's target (see `MapTest::source`).
+    pub source: Option<String>,
+    pub name: String,
 }
 
 impl PhaseResult {
@@ -360,12 +373,14 @@ mod test {
                     duration: Duration::from_secs(2),
                     process_status: Exit::Success,
                     argv: vec!["cargo".into(), "build".into()],
+                    failed_test: None,
                 },
                 PhaseResult {
                     phase: Phase::Test,
                     duration: Duration::from_secs(3),
                     process_status: Exit::Success,
                     argv: vec!["cargo".into(), "test".into()],
+                    failed_test: None,
                 },
             ],
         };
@@ -376,6 +391,7 @@ mod test {
                 duration: Duration::from_secs(2),
                 process_status: Exit::Success,
                 argv: vec!["cargo".into(), "build".into()],
+                failed_test: None,
             })
         );
         assert_eq!(

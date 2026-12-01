@@ -102,6 +102,7 @@ impl Process {
                 let elapsed = child.start.elapsed();
                 child.terminate()?;
                 debug!(test_name, ?elapsed, "stopped tests after failure");
+                scenario_output.record_failed_test(test_name.clone());
                 let message = match &scenario_output.rerun_command {
                     Some(command) => format!(
                         "stopped tests: {test_name} failed; rerun this mutant with complete output: {command}"

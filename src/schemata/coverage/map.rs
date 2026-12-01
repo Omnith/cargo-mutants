@@ -16,8 +16,8 @@ use clap::ArgMatches;
 use serde::{Deserialize, Serialize};
 
 use super::collect::Collected;
-use super::{Isolated, Plan, binary_identity};
-use crate::outcome::LabOutcome;
+use super::{FullSuiteReason, Isolated, Plan, binary_identity};
+use crate::outcome::{FailedTest, LabOutcome, SummaryOutcome};
 use crate::scope::tree::Tree;
 use crate::span::Span;
 use crate::{Mutant, Options, Result};
@@ -293,8 +293,24 @@ pub(crate) struct MutantInput<'a> {
     pub mutant: &'a Mutant,
     /// The `cargo test` argv of its package selection.
     pub key: Vec<String>,
-    /// Its coverage plan, if it was embedded in the schema and tested with it.
-    pub plan: Option<&'a Plan>,
+    pub tested: TestedBy<'a>,
+}
+
+/// How a mutant was tested, which decides which tests its outcome rests on.
+pub(crate) enum TestedBy<'a> {
+    /// Embedded in the schema and tested by its coverage plan.
+    Plan {
+        plan: &'a Plan,
+        /// The test that failed first when the full suite confirmed the mutant, if
+        /// the confirmation caught it.
+        confirm_killer: Option<&'a FailedTest>,
+    },
+    /// Tested the classic way, with the full suite.
+    Classic {
+        summary: SummaryOutcome,
+        /// The test that failed first, if one did and the log names it.
+        failed_test: Option<&'a FailedTest>,
+    },
 }
 
 /// The map of a full run that collected coverage.
@@ -323,10 +339,16 @@ pub(crate) fn build_map(inputs: &MapInputs<'_>) -> CoverageMap {
             )
         })
         .collect();
+    let mut map_selections = selections
+        .iter()
+        .map(|selection| map_selection(selection, tree))
+        .collect::<Vec<_>>();
     let mutants = mutants
         .iter()
         .map(|input| {
             let mutant = input.mutant;
+            let selection = selections.iter().position(|s| s.key == input.key);
+            let plan = map_plan(&input.tested, selection.map(|i| &mut map_selections[i]));
             let full_name = mutant.name(true);
             let prefix = format!(
                 "{}:{}:{}: ",
@@ -338,21 +360,11 @@ pub(crate) fn build_map(inputs: &MapInputs<'_>) -> CoverageMap {
                 .strip_prefix(&prefix)
                 .unwrap_or(&full_name)
                 .to_owned();
-            let plan = match input.plan {
-                Some(Plan::Selected(tests)) => MapPlan::Tests(
-                    tests
-                        .iter()
-                        .map(|i| u32::try_from(*i).expect("test count fits in u32"))
-                        .collect(),
-                ),
-                Some(Plan::Uncovered) => MapPlan::None,
-                Some(Plan::FullSuite(_)) | None => MapPlan::All,
-            };
             MapMutant {
                 file: mutant.source_file.tree_relative_slashes(),
                 span: mutant.span,
                 description,
-                selection: selections.iter().position(|s| s.key == input.key),
+                selection,
                 plan,
             }
         })
@@ -385,11 +397,83 @@ pub(crate) fn build_map(inputs: &MapInputs<'_>) -> CoverageMap {
             success: lab_outcome.success,
         },
         files,
-        selections: selections
-            .iter()
-            .map(|selection| map_selection(selection, tree))
-            .collect(),
+        selections: map_selections,
         mutants,
+    }
+}
+
+/// The tests a mutant's outcome rests on, as indexes into the tests of `selection`, its
+/// package selection if coverage was collected for it. A plan that coverage did not
+/// fully see marks `selection` incomplete.
+fn map_plan(tested: &TestedBy<'_>, mut selection: Option<&mut MapSelection>) -> MapPlan {
+    let index_of = |selection: &Option<&mut MapSelection>, failed: &FailedTest| {
+        selection
+            .as_ref()
+            .and_then(|selection| test_index(&selection.tests, failed))
+    };
+    match tested {
+        TestedBy::Plan {
+            plan,
+            confirm_killer,
+        } => {
+            if matches!(plan, Plan::FullSuite(FullSuiteReason::FileNotObserved))
+                && let Some(selection) = selection.as_mut()
+            {
+                selection.complete = false;
+            }
+            let mut tests = match plan {
+                Plan::Selected(tests) => tests
+                    .iter()
+                    .map(|i| u32::try_from(*i).expect("test count fits in u32"))
+                    .collect::<Vec<_>>(),
+                Plan::Uncovered => Vec::new(),
+                Plan::FullSuite(_) => return MapPlan::All,
+            };
+            if let Some(killer) = confirm_killer {
+                let index = index_of(&selection, killer);
+                if index.is_none_or(|index| !tests.contains(&index)) {
+                    // Coverage didn't link the killer to the mutant it killed.
+                    if let Some(selection) = selection.as_mut() {
+                        selection.complete = false;
+                    }
+                }
+                match index {
+                    Some(index) if !tests.contains(&index) => tests.push(index),
+                    Some(_) => {}
+                    // The outcome rests on a test the map can't name.
+                    None => return MapPlan::All,
+                }
+            }
+            if tests.is_empty() {
+                MapPlan::None
+            } else {
+                MapPlan::Tests(tests)
+            }
+        }
+        TestedBy::Classic {
+            summary,
+            failed_test,
+        } => match summary {
+            SummaryOutcome::Unviable => MapPlan::None,
+            SummaryOutcome::CaughtMutant => failed_test
+                .and_then(|failed| index_of(&selection, failed))
+                .map_or(MapPlan::All, |index| MapPlan::Tests(vec![index])),
+            _ => MapPlan::All,
+        },
+    }
+}
+
+/// The index of the one test of `tests` that `failed` names: by target and name, and
+/// by source when `failed` knows it.
+fn test_index(tests: &[MapTest], failed: &FailedTest) -> Option<u32> {
+    let mut matching = tests.iter().enumerate().filter(|(_, test)| {
+        test.target == failed.target
+            && test.name.as_deref() == Some(failed.name.as_str())
+            && (failed.source.is_none() || test.source == failed.source)
+    });
+    match (matching.next(), matching.next()) {
+        (Some((index, _)), None) => Some(u32::try_from(index).expect("test count fits in u32")),
+        _ => None,
     }
 }
 
@@ -468,10 +552,17 @@ fn map_selection(selection: &Collected, tree: &Tree) -> MapSelection {
         function.tests.sort_unstable();
         function.tests.dedup();
     }
+    // Doctests aren't instrumented, and a test without a profile executed functions
+    // nobody saw. The mutants' plans can mark it incomplete too (see `map_plan`).
+    let complete = selection.coverage.doctests() == 0
+        && selection
+            .coverage
+            .tests()
+            .iter()
+            .all(|run| run.result != Isolated::NoProfile);
     MapSelection {
         key: selection.key.clone(),
-        // Task 5 decides completeness.
-        complete: true,
+        complete,
         tests,
         functions,
     }

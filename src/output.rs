@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, hash_map::Entry};
 use std::fs::{File, OpenOptions, create_dir, read_to_string, remove_dir_all, rename, write};
-use std::io::{BufWriter, ErrorKind, Write};
+use std::io::{BufWriter, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -495,6 +495,8 @@ pub struct ScenarioOutput {
     pub diff_path: Option<Utf8PathBuf>,
     /// For a mutant, a command that tests only it, without stopping its tests early.
     pub rerun_command: Option<String>,
+    /// The test whose failure stopped the last process run with this output, if one did.
+    failed_test: Option<String>,
 }
 
 impl ScenarioOutput {
@@ -526,6 +528,7 @@ impl ScenarioOutput {
             log_file,
             diff_path,
             rerun_command: None,
+            failed_test: None,
         };
         scenario_output.message(header)?;
         Ok(scenario_output)
@@ -563,6 +566,36 @@ impl ScenarioOutput {
     /// Write a message, with a marker.
     pub fn message(&mut self, message: &str) -> Result<()> {
         write!(self.log_file, "\n*** {message}\n").context("write message to log")
+    }
+
+    /// Record that the tests were stopped because `test` failed.
+    pub(crate) fn record_failed_test(&mut self, test: String) {
+        self.failed_test = Some(test);
+    }
+
+    /// The test whose failure stopped the tests, if any, since this was last called.
+    pub(crate) fn take_failed_test(&mut self) -> Option<String> {
+        self.failed_test.take()
+    }
+
+    /// The log's length, so that what is appended after it can be read.
+    pub(crate) fn log_len(&self) -> Result<u64> {
+        Ok(self
+            .log_file
+            .metadata()
+            .context("read the log's length")?
+            .len())
+    }
+
+    /// What was appended to the log after it was `start` bytes long.
+    pub(crate) fn log_since(&self, start: u64) -> Result<String> {
+        let mut log = self.open_log_read()?;
+        log.seek(SeekFrom::Start(start))
+            .context("seek to this phase's output in the log")?;
+        let mut text = Vec::new();
+        log.read_to_end(&mut text)
+            .context("read this phase's output from the log")?;
+        Ok(String::from_utf8_lossy(&text).into_owned())
     }
 }
 
@@ -788,6 +821,7 @@ src/process.rs:248:5: replace get_command_output -> Result<String> with Ok(Strin
             duration: Duration::from_secs(1),
             process_status: Exit::Success,
             argv: vec!["cargo".into(), "test".into()],
+            failed_test: None,
         });
         outcome
     }
@@ -949,12 +983,14 @@ src/process.rs:248:5: replace get_command_output -> Result<String> with Ok(Strin
             duration: Duration::from_millis(1234),
             process_status: Exit::Success,
             argv: argv("build"),
+            failed_test: None,
         });
         outcome.add_phase_result(PhaseResult {
             phase: Phase::Test,
             duration: Duration::from_millis(5678),
             process_status: Exit::Failure(101),
             argv: argv("test"),
+            failed_test: None,
         });
         outcome
     }

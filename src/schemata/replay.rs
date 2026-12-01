@@ -270,6 +270,15 @@ pub(crate) fn test_binary_sources(cargo_output: &str) -> HashMap<String, Utf8Pat
         .collect()
 }
 
+/// The program of the command that cargo prints on `line` as it runs it, if `line` is
+/// such a line and parses.
+pub(crate) fn running_program(line: &str) -> Option<String> {
+    let rest = line.trim_start().strip_prefix(RUNNING)?;
+    let (words, _) = split_words(rest, Quoting::host())?;
+    let (_, argv) = split_env(words);
+    argv.into_iter().next()
+}
+
 /// True if `program` is `rustdoc`, which runs doctests.
 pub(crate) fn is_rustdoc(program: &str) -> bool {
     Utf8Path::new(program)

@@ -29,6 +29,8 @@ use tracing::debug;
 
 use crate::mutant::Mutant;
 use crate::options::{Options, TestTool};
+use crate::outcome::FailedTest;
+use crate::schemata::coverage::binary_target;
 use crate::{Args, Result};
 
 /// The tests whose failure stops a mutant's tests, learned from the baseline's log.
@@ -111,6 +113,45 @@ impl KnownTests {
     pub fn failed_test<'l>(&self, line: &'l str) -> Option<&'l str> {
         result_line(line, "FAILED").filter(|name| self.names.contains(*name))
     }
+}
+
+/// The test that failed first in `log`, the output of a test phase.
+///
+/// It is `stopped`, the test whose failure stopped the tests, if one did. Otherwise it
+/// is the first failure of a test in `known_tests`, or of any test if none are known.
+/// Its binary is `program`, when the caller ran one binary, or else the one cargo said
+/// it was running then. Without a binary there is no failed test to name.
+pub(crate) fn failed_test(
+    log: &str,
+    stopped: Option<&str>,
+    known_tests: Option<&KnownTests>,
+    program: Option<&str>,
+) -> Option<FailedTest> {
+    let (name, running) = first_failed_test(log, |name| match (stopped, known_tests) {
+        (Some(stopped), _) => name == stopped,
+        (None, Some(known)) => known.names.contains(name),
+        (None, None) => true,
+    })?;
+    let program = program.map(str::to_owned).or(running)?;
+    Some(FailedTest {
+        target: binary_target(&program).to_owned(),
+        source: None,
+        name: name.to_owned(),
+    })
+}
+
+/// The first test libtest reported failing in the `cargo test` output `log` that
+/// `counts` accepts, and the test binary cargo said it was running then, if it did.
+fn first_failed_test(log: &str, counts: impl Fn(&str) -> bool) -> Option<(&str, Option<String>)> {
+    let mut running = None;
+    for line in log.lines() {
+        if let Some(program) = crate::schemata::replay::running_program(line) {
+            running = Some(program);
+        } else if let Some(name) = result_line(line, "FAILED").filter(|name| counts(name)) {
+            return Some((name, running));
+        }
+    }
+    None
 }
 
 /// The number of tests that libtest reported as passing in `log`.

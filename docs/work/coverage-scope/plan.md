@@ -1148,7 +1148,7 @@ git commit -m 'Write the coverage map at the end of a run that collected coverag
 (`PhaseResult`), `src/cargo.rs` (`run_cargo`), `src/schemata/run.rs`, `src/schemata/coverage/map.rs`,
 `tests/main.rs`.
 
-- [ ] **Step 1: write the failing integration tests** after Task 4's.
+- [x] **Step 1: write the failing integration tests** after Task 4's.
 
 ```rust
 #[test]
@@ -1246,11 +1246,11 @@ fn coverage_scope_map_adds_a_confirm_path_killer_to_the_plan_in_test_selection_c
 }
 ```
 
-- [ ] **Step 2: watch them fail.**
+- [x] **Step 2: watch them fail.**
   `cargo nextest run --all-features -E 'test(/^coverage_scope_map_(gives|adds)/)'`. Expected: the
   first fails on a fallback plan of `"all"`, the second on a plan of `"none"`. Expected count: 2.
 
-- [ ] **Step 3: implement.**
+- [x] **Step 3: implement.**
   - `ScenarioOutput` (`src/output.rs`) gains a private `failed_test: Option<String>` with
     `pub(crate) fn take_failed_test(&mut self) -> Option<String>`. `Process::run`
     (`src/process.rs:96-114`) stores the stopping test's name there when `FailureWatch` fires,
@@ -1289,9 +1289,27 @@ pub(crate) struct FailedTest {
     `Isolated::NoProfile`, no mutant's plan is `FullSuite(FileNotObserved)`, and every
     confirm-path killer was already among its mutant's planned tests.
 
-- [ ] **Step 4: watch them pass.** Same command. Expected: 2 passed, 0 `SKIPPED`.
+**Departures, Batch B, Task 5.** RED: both tests failed in `coverage_scope_named`, at
+`tests/main.rs:4941`, because the mutant's `plan` held no `tests` array. That is the `"all"` and
+`"none"` plans Step 2 predicts.
 
-- [ ] **Step 5: commit.**
+| Departure | Why |
+|---|---|
+| `FailedTest::source` is `None` from both paths. `build_map` matches a failed test by target and name when its source is unknown, and only when exactly one test of the selection matches. Otherwise the plan is `All` | a classic test phase prints no artifact messages (design Measured 20), and a replayed command carries no source. Two tests of one target and name are a twin, which a unique match refuses |
+| The confirm-path killer is the confirm run's `PhaseResult::failed_test`. `test_one` reads it from the last phase when the selection record says the full suite confirmed. `Attempts` is unchanged. `MutantTest` gains a `#[serde(skip)] confirm_killer`, so `schemata.json` does not change | the confirm run is a test phase like any other, so one field carries it. A second copy in `Attempts` would hold the same value |
+| `Tested::Recorded` holds `Box<MutantTest>` | clippy's `large_enum_variant`, once `MutantTest` grew |
+| `Runner::run_all_tests` runs the full suite as a test phase that names its first failure. The full-suite plan, the confirm run and the no-plan path call it. `replay` and `run_tests` also return the program of the first command that failed | the direct path knows its command. Three call sites had the same three lines |
+| `fail_fast::failed_test` names the failure for both paths: the stopped test, else the first failure of a known test, with its binary from the caller or from cargo's last `Running` line before it. `replay::running_program` reads that line, and `schemata::replay` is `pub(crate)` for it | one rule for the classic and the direct path. `result_line` stays private |
+| `ScenarioOutput` gains `record_failed_test`, which `Process::run` calls, beside `take_failed_test`. It also gains `log_len` and `log_since`, which `run_cargo`'s disk-full check now uses too | a private field needs a setter for `process.rs`. Reading a phase's log had one user and now has two |
+| `MapInputs::mutants` say how each mutant was tested: `TestedBy::Plan`, with its confirm killer, or `TestedBy::Classic`, with its summary and failed test. An embedded mutant that fell back is `Classic` | the rules differ by path, and an enum keeps the two from mixing |
+| A confirm killer the map can't name makes the plan `All` | the outcome rests on a test no index names |
+| `FailedTest` is in `src/outcome.rs`, beside `PhaseResult` | its first user |
+| `SelectionCoverage::doctests()`, for `complete` | the selection's doctest count was private |
+
+- [x] **Step 4: watch them pass.** Same command. Expected: 2 passed, 0 `SKIPPED`. Batch B: 2 passed,
+  0 `SKIPPED`.
+
+- [x] **Step 5: commit.**
 
 ```
 cargo fmt --all && cargo clippy --all-targets --all-features -- -D warnings

@@ -42,7 +42,7 @@ mod jobs;
 mod markers;
 mod plan;
 mod reads;
-mod replay;
+pub(crate) mod replay;
 mod run;
 
 use std::cmp::max;
@@ -62,7 +62,7 @@ use tracing::{debug, error, info, warn};
 
 use self::coverage::collect::{Collected, CollectionReport, LlvmTools, collect, isolated_workers};
 use self::coverage::decision::{CostInputs, Decision, decide, mutant_seconds, rebuild_seconds};
-use self::coverage::map::{COVERAGE_JSON, MapInputs, MutantInput, build_map, write_map};
+use self::coverage::map::{COVERAGE_JSON, MapInputs, MutantInput, TestedBy, build_map, write_map};
 use self::coverage::{
     Confirm, FullSuiteReason, Plan, UnobservedFiles, same_test_binaries, tree_roots,
 };
@@ -79,7 +79,7 @@ use crate::console::Console;
 use crate::lab::{TestsForMutant, make_jobserver, test_mutants_after_baseline};
 use crate::mutant::{Genre, Mutant};
 use crate::options::{Choice, Options, TestSelection, TestTool};
-use crate::outcome::{LabOutcome, Phase, PhaseResult, ScenarioOutcome};
+use crate::outcome::{FailedTest, LabOutcome, Phase, PhaseResult, ScenarioOutcome};
 use crate::output::{OutputDir, replace_json_file};
 use crate::package::PackageSelection;
 use crate::path::Utf8PathSlashes;
@@ -840,6 +840,7 @@ pub(crate) fn test_mutants(
         duration: std::time::Duration::from_secs_f64(report.check_seconds + report.build_seconds),
         process_status: crate::process::Exit::Success,
         argv: Vec::new(),
+        failed_test: None,
     };
     let baseline_start = Instant::now();
     let mut baseline_result = runner.baseline(&selections, &originals, want_direct)?;
@@ -1212,7 +1213,7 @@ pub(crate) fn test_mutants(
         &known_tests,
     )? {
         match tested {
-            Tested::Recorded(test) => report.mutant_tests.push(test),
+            Tested::Recorded(test) => report.mutant_tests.push(*test),
             Tested::NeedsClassic(id, reason) => {
                 embedded_plans.remove(&id);
                 embedding.fall_back(id, reason);
@@ -1305,23 +1306,42 @@ pub(crate) fn test_mutants(
     report.trace_schema_build();
     report.record_fallback_time(&embedding, &output_dir.lab_outcome);
     if let (Some(tree), Some(collected)) = (&map_tree, &collected) {
-        let plans: HashMap<String, Option<Plan>> = embedded_plans.into_values().collect();
+        let confirm_killers: HashMap<MutantId, &FailedTest> = report
+            .mutant_tests
+            .iter()
+            .filter_map(|test| Some((test.id, test.confirm_killer.as_ref()?)))
+            .collect();
+        let plans: HashMap<&str, (MutantId, &Plan)> = embedded_plans
+            .iter()
+            .filter_map(|(id, (name, plan))| Some((name.as_str(), (*id, plan.as_ref()?))))
+            .collect();
         let mutants = output_dir
             .lab_outcome
             .outcomes
             .iter()
             .filter_map(|outcome| match &outcome.scenario {
-                Scenario::Mutant(mutant) => Some(mutant),
+                Scenario::Mutant(mutant) => Some((mutant, outcome)),
                 Scenario::Baseline => None,
             })
-            .map(|mutant| MutantInput {
+            .map(|(mutant, outcome)| MutantInput {
                 mutant,
                 key: crate::cargo::cargo_argv(
                     &tests_for_mutant.selection(mutant),
                     Phase::Test,
                     options,
                 ),
-                plan: plans.get(&mutant.name(true)).and_then(Option::as_ref),
+                tested: match plans.get(mutant.name(true).as_str()) {
+                    Some((id, plan)) => TestedBy::Plan {
+                        plan,
+                        confirm_killer: confirm_killers.get(id).copied(),
+                    },
+                    None => TestedBy::Classic {
+                        summary: outcome.summary(),
+                        failed_test: outcome
+                            .phase_result(Phase::Test)
+                            .and_then(|phase| phase.failed_test.as_ref()),
+                    },
+                },
             })
             .collect();
         let map = build_map(&MapInputs {

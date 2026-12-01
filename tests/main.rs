@@ -5053,6 +5053,101 @@ fn coverage_scope_map_is_not_written_by_a_run_scoped_to_a_diff_in_test_selection
 }
 
 #[test]
+fn coverage_scope_map_gives_each_caught_fallback_mutant_its_first_failing_test_in_schemata_tree() {
+    if !llvm_tools_available(
+        "coverage_scope_map_gives_each_caught_fallback_mutant_its_first_failing_test_in_schemata_tree",
+    ) {
+        return;
+    }
+    let tmp = copy_of_testdata("schemata");
+    let map = coverage_scope_json(&coverage_scope_base_map(tmp.path(), &[]));
+    let out = tmp.path().join("mutants.out");
+    let report = coverage_scope_json(&out.join("schemata.json"));
+    let fallback: HashSet<&str> = report["fallback_mutants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["name"].as_str().unwrap())
+        .collect();
+    let outcomes = coverage_scope_json(&out.join("outcomes.json"));
+    let caught_fallback = outcomes["outcomes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|o| o["summary"] == "CaughtMutant")
+        .filter(|o| {
+            o["scenario"]["Mutant"]["name"]
+                .as_str()
+                .is_some_and(|name| fallback.contains(name))
+        })
+        .collect_vec();
+    assert!(!caught_fallback.is_empty(), "{report:#}");
+    for outcome in caught_fallback {
+        let name = outcome["scenario"]["Mutant"]["name"].as_str().unwrap();
+        let mutant = map["mutants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| {
+                let start = &m["span"]["start"];
+                format!(
+                    "{}:{}:{}: {}",
+                    m["file"].as_str().unwrap(),
+                    start["line"],
+                    start["column"],
+                    m["description"].as_str().unwrap()
+                ) == name
+            })
+            .unwrap_or_else(|| panic!("{name} in the map"));
+        let selection = usize::try_from(mutant["selection"].as_u64().unwrap()).unwrap();
+        let plan = coverage_scope_named(
+            &mutant["plan"]["tests"],
+            &coverage_scope_test_names(&map, selection),
+        );
+        assert_eq!(plan.len(), 1, "{mutant:#}");
+        // The first failure libtest printed. The stop message is not used: a test process
+        // can exit before the watch reads its log, and then there is none.
+        let log = read_to_string(out.join(outcome["log_path"].as_str().unwrap())).unwrap();
+        let first_failed = log
+            .lines()
+            .find_map(|line| line.strip_prefix("test ")?.strip_suffix(" ... FAILED"))
+            .unwrap_or_else(|| panic!("{name}: no failed test in\n{log}"));
+        assert_eq!(first_failed, plan[0], "{name}");
+    }
+}
+
+#[test]
+fn coverage_scope_map_adds_a_confirm_path_killer_to_the_plan_in_test_selection_coverage_killed_child_tree()
+ {
+    if !llvm_tools_available(
+        "coverage_scope_map_adds_a_confirm_path_killer_to_the_plan_in_test_selection_coverage_killed_child_tree",
+    ) {
+        return;
+    }
+    let tmp = copy_of_testdata("test_selection_coverage_killed_child");
+    let map = coverage_scope_json(&coverage_scope_base_map(tmp.path(), &[]));
+    let triple = map["mutants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["description"].as_str().unwrap().contains("triple"))
+        .collect_vec();
+    assert!(!triple.is_empty(), "{map:#}");
+    for mutant in triple {
+        // No profile shows `triple` running, since the killed server writes none. The
+        // integration test caught each mutant when the full suite confirmed it.
+        let selection = usize::try_from(mutant["selection"].as_u64().unwrap()).unwrap();
+        let plan = coverage_scope_named(
+            &mutant["plan"]["tests"],
+            &coverage_scope_test_names(&map, selection),
+        );
+        assert_eq!(plan, ["server_prints_six_then_is_killed"], "{mutant:#}");
+        // Coverage did not link the killer to the mutant, so the selection is incomplete.
+        assert_eq!(map["selections"][selection]["complete"], false, "{map:#}");
+    }
+}
+
+#[test]
 fn test_selection_coverage_outcomes_match_classic_in_test_selection_coverage_tree() {
     if !llvm_tools_available(
         "test_selection_coverage_outcomes_match_classic_in_test_selection_coverage_tree",

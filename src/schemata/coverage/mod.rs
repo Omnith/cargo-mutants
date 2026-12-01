@@ -361,6 +361,11 @@ impl SelectionCoverage {
         &self.unattributed_functions
     }
 
+    /// Number of doctests in the selection, which coverage doesn't see.
+    pub(crate) fn doctests(&self) -> usize {
+        self.doctests
+    }
+
     /// Each instrumented function: its mangled name, the extent of its code in each
     /// file, ordered by file, and the indexes into [`Self::tests`] of the tests that
     /// executed it.
