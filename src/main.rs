@@ -24,6 +24,7 @@ mod glob;
 mod in_diff;
 mod interrupt;
 mod lab;
+mod lazy_baseline;
 mod list;
 mod manifest;
 mod mutant;
@@ -753,7 +754,7 @@ fn main() -> Result<ExitCode> {
                 scope_record.as_ref(),
             )?
         } else {
-            test_mutants(mutants, &workspace, output_dir, &options, &console)?
+            test_mutants(mutants, &workspace, output_dir, &options, &console, None)?
         };
         Ok(lab_outcome.exit_code())
     }

@@ -5516,6 +5516,167 @@ fn coverage_scope_run_takes_the_concurrent_baseline_verdict_from_the_map_in_cove
 }
 
 #[test]
+fn coverage_scope_run_baselines_only_plan_tests_and_times_out_on_the_larger_baseline_in_coverage_scope_tree()
+ {
+    if !llvm_tools_available(
+        "coverage_scope_run_baselines_only_plan_tests_and_times_out_on_the_larger_baseline_in_coverage_scope_tree",
+    ) {
+        return;
+    }
+    let tmp = copy_of_testdata("coverage_scope");
+    let map = coverage_scope_base_map(tmp.path(), &[]);
+    let mut base = coverage_scope_json(&map);
+    let all_tests: usize = base["selections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["tests"].as_array().unwrap().len())
+        .sum();
+    base["baseline_test_seconds"] = json!(100.0);
+    write(&map, base.to_string()).unwrap();
+    let diff = coverage_scope_diff(
+        tmp.path(),
+        &[coverage_scope_edit(
+            tmp.path(),
+            "app/src/pack.rs",
+            &[("kind(n) + 10", "10 + kind(n)")],
+        )],
+    );
+    coverage_scope_run(tmp.path(), &diff, &map)
+        .arg("--timeout-multiplier=2")
+        .assert()
+        .code(0);
+    let report = coverage_scope_report(tmp.path());
+    let narrowed = report["scope"]["front_half"]["baseline_tests"]
+        .as_u64()
+        .unwrap();
+    assert!(
+        narrowed >= 1 && usize::try_from(narrowed).unwrap() < all_tests,
+        "{narrowed} of {all_tests}"
+    );
+    // The multiplier is 2, so the map's 100 s baseline gives at least 200 s.
+    assert!(
+        report["test_timeout_seconds"].as_f64().unwrap() >= 200.0,
+        "{report:#}"
+    );
+}
+
+#[test]
+fn coverage_scope_run_refuses_when_a_killer_outside_the_narrowed_baseline_fails_unmutated_in_coverage_scope_tree()
+ {
+    if !llvm_tools_available(
+        "coverage_scope_run_refuses_when_a_killer_outside_the_narrowed_baseline_fails_unmutated_in_coverage_scope_tree",
+    ) {
+        return;
+    }
+    let tmp = copy_of_testdata("coverage_scope");
+    let map = coverage_scope_base_map(tmp.path(), &[]);
+    // `LIMIT`'s mutants are on the changed line, so they have no plan and run the whole
+    // suite. `breaks_when_asked` is in no plan, so only the lazy baseline can find it
+    // failing with no mutant active.
+    let diff = coverage_scope_diff(
+        tmp.path(),
+        &[coverage_scope_edit(
+            tmp.path(),
+            "app/src/lib.rs",
+            &[("= 5 + 5;", "= 6 + 4;")],
+        )],
+    );
+    coverage_scope_run(tmp.path(), &diff, &map)
+        .env("COVERAGE_SCOPE_BREAK", "1")
+        .assert()
+        .code(4)
+        .stderr(contains("breaks_when_asked"));
+    coverage_scope_run(tmp.path(), &diff, &map).assert().code(0);
+}
+
+#[test]
+fn coverage_scope_run_proves_each_killer_s_command_once_in_coverage_scope_tree() {
+    if !llvm_tools_available(
+        "coverage_scope_run_proves_each_killer_s_command_once_in_coverage_scope_tree",
+    ) {
+        return;
+    }
+    let tmp = copy_of_testdata("coverage_scope");
+    let map = coverage_scope_base_map(tmp.path(), &[]);
+    // `add`'s mutants are on the changed line and embedded. No plan at the map names a
+    // test, so the narrowed baseline runs none, and every kill rests on an unproven
+    // command.
+    let diff = coverage_scope_diff(
+        tmp.path(),
+        &[coverage_scope_edit(
+            tmp.path(),
+            "app/src/lib.rs",
+            &[("a + b", "b + a")],
+        )],
+    );
+    coverage_scope_run(tmp.path(), &diff, &map).assert().code(0);
+    let report = coverage_scope_report(tmp.path());
+    assert_eq!(report["test_exec"], "direct", "{report:#}");
+    assert_eq!(
+        report["scope"]["front_half"]["baseline_tests"], 0,
+        "{report:#}"
+    );
+    let caught = report["mutant_tests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| t["summary"] == "CaughtMutant")
+        .count();
+    assert!(caught > 1, "{report:#}");
+    // Every kill is by `add_small_numbers`, in one command, proven once.
+    assert_eq!(
+        report["scope"]["front_half"]["lazy_baselines"], 1,
+        "{report:#}"
+    );
+}
+
+#[test]
+fn coverage_scope_run_retests_missed_mutants_classically_when_an_env_cleared_executable_appears_in_schemata_env_cleared_tree()
+ {
+    if !llvm_tools_available(
+        "coverage_scope_run_retests_missed_mutants_classically_when_an_env_cleared_executable_appears_in_schemata_env_cleared_tree",
+    ) {
+        return;
+    }
+    let tmp = copy_of_testdata("schemata_env_cleared");
+    let map = coverage_scope_base_map(tmp.path(), &[]);
+    let mut base = coverage_scope_json(&map);
+    let executables = base["env_cleared_executables"].as_array().unwrap();
+    assert!(!executables.is_empty(), "{base:#}");
+    assert!(
+        executables
+            .iter()
+            .all(|exe| Path::new(exe.as_str().unwrap()).is_relative()),
+        "{base:#}"
+    );
+    // A map that doesn't know the executable, so it first appears among the mutants.
+    base["env_cleared_executables"] = json!([]);
+    write(&map, base.to_string()).unwrap();
+    let diff = coverage_scope_diff(
+        tmp.path(),
+        &[coverage_scope_edit(
+            tmp.path(),
+            "src/main.rs",
+            &[(
+                "format!(\"Hello, {name}!\")",
+                "format!(\"Hello, {}!\", name)",
+            )],
+        )],
+    );
+    coverage_scope_run(tmp.path(), &diff, &map).assert().code(0);
+    let report = coverage_scope_report(tmp.path());
+    assert!(
+        report["fallback_mutants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["reason"] == "environment_cleared_during_mutants"),
+        "{report:#}"
+    );
+}
+
+#[test]
 fn test_selection_coverage_outcomes_match_classic_in_test_selection_coverage_tree() {
     if !llvm_tools_available(
         "test_selection_coverage_outcomes_match_classic_in_test_selection_coverage_tree",

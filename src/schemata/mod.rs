@@ -50,7 +50,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::read_to_string;
 use std::io::Write;
 use std::sync::{Mutex, RwLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use camino::{Utf8Path, Utf8PathBuf};
@@ -62,9 +62,13 @@ use tracing::{debug, error, info, warn};
 
 use self::coverage::collect::{Collected, CollectionReport, LlvmTools, collect, isolated_workers};
 use self::coverage::decision::{CostInputs, Decision, decide, mutant_seconds, rebuild_seconds};
-use self::coverage::map::{COVERAGE_JSON, MapInputs, MutantInput, TestedBy, build_map, write_map};
+use self::coverage::map::{
+    COVERAGE_JSON, CoverageMap, MapInputs, MapPlan, MutantInput, TestedBy, build_map,
+    relative_to_any, write_map,
+};
 use self::coverage::{
-    Confirm, FullSuiteReason, Plan, UnobservedFiles, same_test_binaries, tree_roots,
+    Confirm, FullSuiteReason, Isolated, Plan, UnobservedFiles, binary_identity, same_test_binaries,
+    tree_roots,
 };
 use self::embed::{Blame, Embedding, LeaveOut, proven_unviable};
 use self::generate::MutantId;
@@ -73,10 +77,15 @@ use self::markers::Markers;
 use self::plan::FallbackReason;
 use self::reads::named_files;
 use self::replay::ReplayCommand;
-use self::run::{Baseline, MutantTest, Pass, Runner, Selector, TestExec, Tested, Work};
+use self::run::{
+    Baseline, MutantTest, Pass, Runner, ScopedChecks, Selector, TestExec, Tested, Work,
+    without_test_args,
+};
 use crate::build_dir::BuildDir;
 use crate::console::Console;
-use crate::lab::{TestsForMutant, make_jobserver, test_mutants_after_baseline};
+use crate::fail_fast::{KnownTestsBySelection, passed_tests_by_binary};
+use crate::lab::{ScopedClassic, TestsForMutant, make_jobserver, test_mutants_after_baseline};
+use crate::lazy_baseline::LazyBaselines;
 use crate::mutant::{Genre, Mutant};
 use crate::options::{Choice, Options, TestSelection, TestTool};
 use crate::outcome::{FailedTest, LabOutcome, Phase, PhaseResult, ScenarioOutcome};
@@ -562,6 +571,17 @@ struct FallbackTime {
 }
 
 impl Report {
+    /// Record in `scope.front_half` the commands run with no mutant active to prove a
+    /// killer, in a scoped run.
+    fn record_lazy_baselines(&mut self, lazy: Option<&LazyBaselines>) {
+        if let (Some(lazy), Some(scope)) = (lazy, self.scope.as_mut()) {
+            (
+                scope.front_half.lazy_baselines,
+                scope.front_half.lazy_baseline_seconds,
+            ) = lazy.runs();
+        }
+    }
+
     /// Update the counts of embedded and fallback mutants.
     fn count(&mut self, embedding: &Embedding) {
         let genre_name = |m: &Mutant| format!("{:?}", m.genre);
@@ -837,6 +857,15 @@ pub(crate) fn test_mutants(
         warn!("No mutants could be embedded in the schema; testing all of them the classic way");
         runner.write_files(&originals)?;
         drop(build_dir);
+        // A scoped run runs no baseline for them, and proves each killer instead.
+        let lazy = LazyBaselines::default();
+        let scoped = scope
+            .and_then(|scope| scope.base.as_ref())
+            .map(|map| ScopedClassic {
+                lazy: &lazy,
+                test_baseline: Duration::from_secs_f64(map.baseline_test_seconds),
+                known_tests: map_known_tests(map, &selections, options),
+            });
         return test_all_classically(
             &embedding,
             workspace,
@@ -845,6 +874,7 @@ pub(crate) fn test_mutants(
             console,
             &mut report,
             start_time,
+            scoped,
         );
     }
 
@@ -856,9 +886,22 @@ pub(crate) fn test_mutants(
         process_status: crate::process::Exit::Success,
         argv: Vec::new(),
         failed_test: None,
+        failed_command: None,
     };
+    let base_map = scope.and_then(|scope| scope.base.as_ref());
+    let narrowing = scope.zip(base_map).map(|(scope, map)| {
+        Narrowing::new(
+            map,
+            scope,
+            &embedding,
+            &selections,
+            &tests_for_mutant,
+            options,
+        )
+    });
+    let filters = narrowing.as_ref().map_or(&[][..], |n| n.filters.as_slice());
     let baseline_start = Instant::now();
-    let mut baseline_result = runner.baseline(&selections, &originals, want_direct)?;
+    let mut baseline_result = runner.baseline(&selections, &originals, want_direct, filters)?;
     // If tests might read files that the schema rewrites, perhaps that's why they fail:
     // then those files are left out, and the rest tested with the schema if it passes.
     if matches!(baseline_result, Baseline::SchemaChangesBehavior(_))
@@ -871,6 +914,7 @@ pub(crate) fn test_mutants(
             &selections,
             &originals,
             want_direct,
+            filters,
             baseline_start.elapsed().as_secs_f64(),
             &mut report,
         )? {
@@ -918,22 +962,56 @@ pub(crate) fn test_mutants(
                 console,
                 &mut report,
                 start_time,
+                None,
             );
         }
     };
     report.baseline_test_seconds = baseline.duration.as_secs_f64();
+    let mut known_tests = known_tests;
+    let lazy = narrowing.as_ref().map(|narrowing| {
+        let passed = baseline_logs
+            .iter()
+            .filter_map(|log| read_to_string(log).ok())
+            .flat_map(|log| passed_tests_by_binary(&log))
+            .collect_vec();
+        if let Some(front_half) = report.scope.as_mut().map(|scope| &mut scope.front_half) {
+            front_half.baseline_tests = Some(passed.len());
+            front_half.baseline_seconds = Some(report.baseline_test_seconds);
+        }
+        narrowing.add_known_tests(&mut known_tests, &selections, options);
+        LazyBaselines::new(passed)
+    });
+    // The narrowed baseline replays its own filtered commands. Each mutant's tests run
+    // the same commands without the filters.
+    let mutant_commands = |commands: &[Vec<ReplayCommand>]| match &narrowing {
+        Some(narrowing) => narrowing.unfiltered(commands, &build_dir),
+        None => Some(commands.to_vec()),
+    };
     let exec = match captured {
         Some(commands) => {
             report.replay_commands = commands.iter().map(Vec::len).sum();
             report.idle_commands_skipped = commands.iter().flatten().filter(|c| c.idle).count();
-            if let Some(duration) = runner.replay_baseline(&commands)? {
-                report.direct_baseline_test_seconds = Some(duration.as_secs_f64());
-                TestExec::Direct(commands)
-            } else {
-                warn!(
-                    "Replayed tests fail with no mutant active; running cargo test for each mutant instead"
-                );
-                TestExec::CargoTest
+            match mutant_commands(&commands) {
+                None => {
+                    warn!(
+                        "Could not take the narrowed baseline's test filters off its commands; \
+                        running cargo test for each mutant instead"
+                    );
+                    TestExec::CargoTest
+                }
+                Some(unfiltered) => {
+                    report.idle_commands_skipped =
+                        unfiltered.iter().flatten().filter(|c| c.idle).count();
+                    if let Some(duration) = runner.replay_baseline(&commands)? {
+                        report.direct_baseline_test_seconds = Some(duration.as_secs_f64());
+                        TestExec::Direct(unfiltered)
+                    } else {
+                        warn!(
+                            "Replayed tests fail with no mutant active; running cargo test for each mutant instead"
+                        );
+                        TestExec::CargoTest
+                    }
+                }
             }
         }
         None if want_direct => {
@@ -962,7 +1040,25 @@ pub(crate) fn test_mutants(
             runner.record_unviable(&mutant, check_phase, &blame)?;
         }
     }
-    let timeouts = Timeouts::from_baseline(&baseline_outcome, options);
+    let timeouts = match base_map {
+        // The narrowed baseline ran only some tests, so the map's full one bounds them.
+        Some(map) => {
+            if map.machine.logical_cpus != num_cpus::get() {
+                info!(
+                    map_cpus = map.machine.logical_cpus,
+                    cpus = num_cpus::get(),
+                    "The coverage map's baseline ran on a machine with another number of CPUs, \
+                    so the test timeout it sets may not fit this one"
+                );
+            }
+            Timeouts::from_baseline_at_least(
+                &baseline_outcome,
+                Duration::from_secs_f64(map.baseline_test_seconds),
+                options,
+            )
+        }
+        None => Timeouts::from_baseline(&baseline_outcome, options),
+    };
     report.test_timeout_seconds = timeouts.test.map(|t| t.as_secs_f64());
     debug!(
         seconds = report.baseline_test_seconds,
@@ -979,7 +1075,12 @@ pub(crate) fn test_mutants(
         processes = report.baseline_processes,
         "schemata.baseline.markers"
     );
-    if report.baseline_processes == 0 {
+    // A narrowed baseline that ran no test can't say whether tests see the id. The
+    // map's run, with the same arguments on the same target, did.
+    let ran_no_test = lazy.as_ref().is_some_and(LazyBaselines::passed_none);
+    if report.baseline_processes == 0 && ran_no_test {
+        debug!("schemata.baseline.markers.unchecked");
+    } else if report.baseline_processes == 0 {
         warn!(
             "No test process recorded running the tree's code with the mutant id, perhaps \
             because the tests run in a sandbox; testing all mutants the classic way"
@@ -1111,7 +1212,21 @@ pub(crate) fn test_mutants(
     // Processes that ran schema code without the id, like a binary run by a test that
     // cleared its environment, or a build script, ran the unmutated code; so a mutant
     // that's missed might have been caught by them. Those are tested the classic way.
-    report.env_cleared_executables = markers.env_cleared_executables()?.into_iter().collect();
+    // A scoped run's narrowed baseline may not run the test that does it, so the map's
+    // executables count too, in this run's scratch target directory.
+    let scratch_target_dirs = tree_roots(build_dir.path())
+        .iter()
+        .map(|root| root.join("target"))
+        .collect_vec();
+    let mut env_cleared = markers.env_cleared_executables()?;
+    if let Some(map) = base_map {
+        env_cleared.extend(
+            map.env_cleared_executables
+                .iter()
+                .map(|exe| scratch_target_dirs[0].join(exe).to_string()),
+        );
+    }
+    report.env_cleared_executables = env_cleared.into_iter().collect();
     if !report.env_cleared_executables.is_empty() {
         warn!(
             executables = ?report.env_cleared_executables,
@@ -1238,7 +1353,7 @@ pub(crate) fn test_mutants(
 
     console.start_testing_mutants(work.len());
     let tests_start = Instant::now();
-    for tested in runner.test_embedded(
+    let tested_all = runner.test_embedded(
         work,
         &selections,
         &exec,
@@ -1246,7 +1361,27 @@ pub(crate) fn test_mutants(
         timeouts,
         report.test_jobs,
         &known_tests,
-    )? {
+        lazy.as_ref().map(|lazy| ScopedChecks { lazy }),
+    )?;
+    // Every mutant has run, so an executable that ran the tree's code without the id
+    // and that the baseline and the map didn't know ran during the mutants.
+    report.env_cleared_executables_during_mutants = new_env_cleared(
+        &markers,
+        &report.env_cleared_executables,
+        &scratch_target_dirs,
+    )?;
+    let mut red_tree = None;
+    for tested in tested_all {
+        let tested = match tested {
+            // In a scoped run a missed mutant waited for that, to go the classic way
+            // instead if such an executable appeared.
+            Tested::Missed(missed) => runner.finish_missed(
+                *missed,
+                (!report.env_cleared_executables_during_mutants.is_empty())
+                    .then_some(FallbackReason::EnvironmentClearedDuringMutants),
+            )?,
+            tested => tested,
+        };
         match tested {
             Tested::Recorded(mut test) => {
                 test.selection_reason = report.selection_reasons.get(&test.name).cloned();
@@ -1256,7 +1391,21 @@ pub(crate) fn test_mutants(
                 embedded_plans.remove(&id);
                 embedding.fall_back(id, reason);
             }
+            Tested::Red(red) => red_tree = Some(red),
+            Tested::Missed(_) => unreachable!("a missed mutant was finished above"),
         }
+    }
+    if let Some(red) = red_tree {
+        red.report();
+        runner.write_files(&originals)?;
+        drop(build_dir);
+        report.record_lazy_baselines(lazy.as_ref());
+        report.wall_seconds = start_time.elapsed().as_secs_f64();
+        report.write(&output_path);
+        return output_mutex
+            .into_inner()
+            .expect("unlock output dir")
+            .finish();
     }
     report.mutant_tests_wall_seconds = tests_start.elapsed().as_secs_f64();
     report.count(&embedding);
@@ -1282,11 +1431,6 @@ pub(crate) fn test_mutants(
         );
         write_uncovered_list(&output_path, &report.mutant_tests)?;
     }
-    report.env_cleared_executables_during_mutants = markers
-        .env_cleared_executables()?
-        .into_iter()
-        .filter(|exe| !report.env_cleared_executables.contains(exe))
-        .collect();
     if !report.env_cleared_executables_during_mutants.is_empty() {
         warn!(
             executables = ?report.env_cleared_executables_during_mutants,
@@ -1331,6 +1475,7 @@ pub(crate) fn test_mutants(
             build_dir,
             timeouts,
             &known_tests,
+            lazy.as_ref(),
             options,
             console,
         )?;
@@ -1342,6 +1487,7 @@ pub(crate) fn test_mutants(
         );
     }
     report.trace_schema_build();
+    report.record_lazy_baselines(lazy.as_ref());
     report.record_fallback_time(&embedding, &output_dir.lab_outcome);
     if let (Some(tree), Some(collected)) = (&map_tree, &collected) {
         let confirm_killers: HashMap<MutantId, &FailedTest> = report
@@ -1419,6 +1565,7 @@ pub(crate) fn test_mutants(
 /// the lab, which runs its own baseline.
 ///
 /// The build directory must already have been restored and dropped.
+#[allow(clippy::too_many_arguments)]
 fn test_all_classically(
     embedding: &Embedding,
     workspace: &Workspace,
@@ -1427,12 +1574,16 @@ fn test_all_classically(
     console: &Console,
     report: &mut Report,
     start_time: Instant,
+    scoped: Option<ScopedClassic>,
 ) -> Result<LabOutcome> {
     let output_dir = output_mutex.into_inner().expect("unlock output dir");
     let output_path = output_dir.path().to_owned();
     let fallback = embedding.classic_fallback().cloned().collect_vec();
     report.trace_schema_build();
-    let outcome = crate::lab::test_mutants(fallback, workspace, output_dir, options, console);
+    let lazy = scoped.as_ref().map(|scoped| scoped.lazy);
+    let outcome =
+        crate::lab::test_mutants(fallback, workspace, output_dir, options, console, scoped);
+    report.record_lazy_baselines(lazy);
     if let Ok(lab_outcome) = &outcome {
         report.record_fallback_time(embedding, lab_outcome);
     }
@@ -1596,6 +1747,7 @@ fn retry_baseline_without_read_files(
     selections: &[PackageSelection],
     originals: &[(Utf8PathBuf, String)],
     want_direct: bool,
+    filters: &[Option<Vec<String>>],
     failed_baseline_seconds: f64,
     report: &mut Report,
 ) -> Result<Option<Baseline>> {
@@ -1632,7 +1784,7 @@ fn retry_baseline_without_read_files(
             // Only the processes of this run say which sites run with no mutant active.
             runner.markers.clear_baseline_runs()?;
             let start = Instant::now();
-            let baseline = runner.baseline(selections, originals, want_direct)?;
+            let baseline = runner.baseline(selections, originals, want_direct, filters)?;
             retry.baseline_seconds = start.elapsed().as_secs_f64();
             retry.outcome = match &baseline {
                 Baseline::Passed { .. } => RetryOutcome::Passed,
@@ -1730,6 +1882,187 @@ fn distinct_selections(
         .map(|m| tests_for_mutant.selection(m))
         .unique_by(|selection| crate::cargo::cargo_argv(selection, Phase::Test, options))
         .collect()
+}
+
+/// In a scoped run, the baseline runs only the selected mutants' plan tests, captured
+/// and replayed as a full baseline is. A test outside that set that fails for a mutant
+/// counts as a kill only once the command it failed in passes with no mutant active:
+/// the same replayed command, with the same test filters, so a test that fails only
+/// beside another one is caught. That run happens on the command's first such kill
+/// and is kept for the rest of the run. If it fails, the tree is red, and the run refuses
+/// as a red baseline does.
+struct Narrowing<'m> {
+    map: &'m CoverageMap,
+    /// For each selection, its baseline's test filters, or `None` for a selection the map
+    /// has none with the same `cargo test` arguments, whose baseline runs every test.
+    filters: Vec<Option<Vec<String>>>,
+    /// For each selection, the index of the map's selection with the same arguments.
+    map_selections: Vec<Option<usize>>,
+}
+
+/// The filter of a narrowed baseline with no plan test: it names no test, so the
+/// baseline still captures every test command and runs no test.
+const NO_PLAN_TEST: &str = "cargo_mutants::the_narrowed_baseline_names_no_test";
+
+impl<'m> Narrowing<'m> {
+    fn new(
+        map: &'m CoverageMap,
+        scope: &ScopeRecord,
+        embedding: &Embedding,
+        selections: &[PackageSelection],
+        tests_for_mutant: &TestsForMutant,
+        options: &Options,
+    ) -> Narrowing<'m> {
+        let keys = selections
+            .iter()
+            .map(|s| crate::cargo::cargo_argv(s, Phase::Test, options))
+            .collect_vec();
+        let map_selections = keys
+            .iter()
+            .map(|key| map.selections.iter().position(|s| s.key == *key))
+            .collect_vec();
+        let mut names = vec![BTreeSet::new(); selections.len()];
+        let mutants = embedding
+            .embedded()
+            .map(|(_, m)| m)
+            .chain(embedding.fallback().map(|(m, _)| m));
+        for mutant in mutants {
+            let key =
+                crate::cargo::cargo_argv(&tests_for_mutant.selection(mutant), Phase::Test, options);
+            let (Some(i), Some(&at_map)) = (
+                keys.iter().position(|k| *k == key),
+                scope.at_map.get(&mutant.name(true)),
+            ) else {
+                continue;
+            };
+            let at_map = &map.mutants[at_map];
+            if let (MapPlan::Tests(plan), Some(selection)) = (&at_map.plan, at_map.selection)
+                && map_selections[i] == Some(selection)
+            {
+                let tests = &map.selections[selection].tests;
+                names[i].extend(
+                    plan.iter()
+                        .filter_map(|&test| tests.get(test as usize)?.name.clone()),
+                );
+            }
+        }
+        let filters = map_selections
+            .iter()
+            .zip(names)
+            .map(|(map_selection, names)| {
+                map_selection.map(|_| {
+                    let names = if names.is_empty() {
+                        vec![NO_PLAN_TEST.to_owned()]
+                    } else {
+                        names.into_iter().collect()
+                    };
+                    std::iter::once("--exact".to_owned()).chain(names).collect()
+                })
+            })
+            .collect();
+        Narrowing {
+            map,
+            filters,
+            map_selections,
+        }
+    }
+
+    /// Each selection's captured `commands` as each mutant runs them: without the
+    /// baseline's filters, and idle only when the map lists no test of the command's
+    /// binary, because the narrowed baseline runs no test in most binaries. `None` if a
+    /// command does not end with its filters.
+    fn unfiltered(
+        &self,
+        commands: &[Vec<ReplayCommand>],
+        build_dir: &BuildDir,
+    ) -> Option<Vec<Vec<ReplayCommand>>> {
+        let roots = tree_roots(build_dir.path());
+        commands
+            .iter()
+            .zip(self.filters.iter().zip(&self.map_selections))
+            .map(|(commands, (filters, map_selection))| {
+                let (Some(filters), Some(map_selection)) = (filters, map_selection) else {
+                    return Some(commands.clone());
+                };
+                let tests = &self.map.selections[*map_selection].tests;
+                commands
+                    .iter()
+                    .map(|command| {
+                        let (package_dir, target) = binary_identity(command, &roots);
+                        Some(ReplayCommand {
+                            argv: without_test_args(&command.argv, filters)?,
+                            idle: !tests.iter().any(|test| {
+                                test.package_dir.as_deref() == package_dir && test.target == target
+                            }),
+                            ..command.clone()
+                        })
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// Add to `known_tests` the map's tests that passed alone, for each selection the map
+    /// has.
+    fn add_known_tests(
+        &self,
+        known_tests: &mut KnownTestsBySelection,
+        selections: &[PackageSelection],
+        options: &Options,
+    ) {
+        add_map_known_tests(known_tests, self.map, selections, options);
+    }
+}
+
+/// The map's tests that passed alone, as the known tests of each of `selections` the map
+/// has.
+fn map_known_tests(
+    map: &CoverageMap,
+    selections: &[PackageSelection],
+    options: &Options,
+) -> KnownTestsBySelection {
+    let mut known_tests = KnownTestsBySelection::default();
+    add_map_known_tests(&mut known_tests, map, selections, options);
+    known_tests
+}
+
+/// Add the map's tests that passed alone to `known_tests`, for each of `selections` the
+/// map has.
+fn add_map_known_tests(
+    known_tests: &mut KnownTestsBySelection,
+    map: &CoverageMap,
+    selections: &[PackageSelection],
+    options: &Options,
+) {
+    for selection in selections {
+        let key = crate::cargo::cargo_argv(selection, Phase::Test, options);
+        if let Some(at_map) = map.selections.iter().find(|s| s.key == key) {
+            let passed = at_map
+                .tests
+                .iter()
+                .filter(|test| test.result == Isolated::Passed)
+                .filter_map(|test| test.name.clone());
+            known_tests.add_names(options, key, passed);
+        }
+    }
+}
+
+/// The executables that ran the tree's code without the mutant id and that none of
+/// `known` names, compared relative to the scratch target directories.
+fn new_env_cleared(
+    markers: &Markers,
+    known: &[String],
+    scratch_target_dirs: &[Utf8PathBuf],
+) -> Result<Vec<String>> {
+    let known = known
+        .iter()
+        .map(|exe| relative_to_any(exe, scratch_target_dirs))
+        .collect::<HashSet<_>>();
+    Ok(markers
+        .env_cleared_executables()?
+        .into_iter()
+        .filter(|exe| !known.contains(&relative_to_any(exe, scratch_target_dirs)))
+        .collect())
 }
 
 /// What the schema does with each mutated package.

@@ -40,13 +40,7 @@ use crate::{Args, Result};
 /// all the tests, or if no test results are found in the log, as when libtest is
 /// asked for its terse format.
 fn known_tests(options: &Options, baseline_log: &str) -> Option<KnownTests> {
-    if !options.stop_tests_on_failure
-        || options.test_tool() == TestTool::Nextest
-        || options
-            .additional_cargo_test_args
-            .iter()
-            .any(|arg| arg == "--no-fail-fast")
-    {
+    if !stops_on_failure(options) {
         return None;
     }
     let known_tests = KnownTests::from_log(baseline_log);
@@ -59,6 +53,16 @@ fn known_tests(options: &Options, baseline_log: &str) -> Option<KnownTests> {
     } else {
         Some(known_tests)
     }
+}
+
+/// False if the options turn stopping off, use nextest, or pass `--no-fail-fast`.
+fn stops_on_failure(options: &Options) -> bool {
+    options.stop_tests_on_failure
+        && options.test_tool() != TestTool::Nextest
+        && !options
+            .additional_cargo_test_args
+            .iter()
+            .any(|arg| arg == "--no-fail-fast")
 }
 
 /// The tests whose failure stops a mutant's tests, for each package selection whose
@@ -83,6 +87,26 @@ impl KnownTestsBySelection {
             Some(known_tests) => self.by_argv.insert(cargo_test_argv, known_tests),
             None => self.by_argv.remove(&cargo_test_argv),
         };
+    }
+
+    /// Add `names`, tests known to pass from elsewhere, to the known tests of the
+    /// selection tested by `cargo_test_argv`, unless tests shouldn't be stopped.
+    pub fn add_names(
+        &mut self,
+        options: &Options,
+        cargo_test_argv: Vec<String>,
+        names: impl IntoIterator<Item = String>,
+    ) {
+        if !stops_on_failure(options) {
+            return;
+        }
+        let known = self
+            .by_argv
+            .entry(cargo_test_argv)
+            .or_insert_with(|| KnownTests {
+                names: HashSet::new(),
+            });
+        known.names.extend(names);
     }
 
     /// The known tests of the selection tested by `cargo_test_argv`, if any.
@@ -152,6 +176,21 @@ fn first_failed_test(log: &str, counts: impl Fn(&str) -> bool) -> Option<(&str, 
         }
     }
     None
+}
+
+/// The tests that libtest reported as passing in the `cargo test` output `log`, each by
+/// the target of the binary cargo said it was running then, and the test's name.
+pub(crate) fn passed_tests_by_binary(log: &str) -> Vec<(String, String)> {
+    let mut running = None;
+    let mut passed = Vec::new();
+    for line in log.lines() {
+        if let Some(program) = crate::schemata::replay::running_program(line) {
+            running = Some(program);
+        } else if let (Some(name), Some(program)) = (result_line(line, "ok"), &running) {
+            passed.push((binary_target(program).to_owned(), name.to_owned()));
+        }
+    }
+    passed
 }
 
 /// The number of tests that libtest reported as passing in `log`.

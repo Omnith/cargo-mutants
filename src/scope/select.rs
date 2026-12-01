@@ -52,6 +52,7 @@ const DOCTESTS: &str = "rustdoc";
 ///
 /// A mark that reaches no test runs every mutant when its selection's coverage is
 /// incomplete, because a test coverage could not see may have executed it.
+#[cfg(test)]
 pub(crate) fn select(
     candidates: &[Candidate],
     resolution: &Resolution,
@@ -60,11 +61,32 @@ pub(crate) fn select(
     base: &Tree,
     packages: &Packages,
 ) -> Selection {
+    select_located(candidates, resolution, changes, map, base, packages).0
+}
+
+/// As [`select`], with each candidate's mutant in the map, by its index in
+/// `map.mutants`, or `None` for a candidate on a line the diff or a change since the
+/// map touched, or one the map does not hold.
+pub(crate) fn select_located(
+    candidates: &[Candidate],
+    resolution: &Resolution,
+    changes: &Changes,
+    map: &CoverageMap,
+    base: &Tree,
+    packages: &Packages,
+) -> (Selection, Vec<Option<usize>>) {
+    let selector = Selector::new(map, base, packages);
+    let located = candidates
+        .iter()
+        .map(|candidate| match selector.locate(candidate, changes) {
+            Ok(Located::At(index)) => Some(index),
+            _ => None,
+        })
+        .collect();
     let marks = match resolution {
-        Resolution::Unresolved(input) => return Selection::Full(input.clone()),
+        Resolution::Unresolved(input) => return (Selection::Full(input.clone()), located),
         Resolution::Marked(marks) => marks,
     };
-    let selector = Selector::new(map, base, packages);
     let selected = selector.hunks(changes).and_then(|()| {
         let reached = selector.reach(marks)?;
         candidates
@@ -72,10 +94,21 @@ pub(crate) fn select(
             .map(|candidate| selector.reason(candidate, changes, &reached))
             .collect::<Result<Vec<_>, _>>()
     });
-    match selected {
+    let selection = match selected {
         Ok(reasons) => Selection::Scoped(reasons),
         Err(input) => Selection::Full(input),
-    }
+    };
+    (selection, located)
+}
+
+/// Where a candidate is, as the map sees it.
+enum Located {
+    /// On a line the diff changed.
+    InDiff,
+    /// On a line with no counterpart in the map's tree.
+    ChangedSinceMap,
+    /// The map's mutant with this index.
+    At(usize),
 }
 
 /// How a mark reached a test. The first variant wins.
@@ -427,13 +460,9 @@ impl<'a> Selector<'a> {
             .collect()
     }
 
-    /// Why `candidate` runs, or `None`.
-    fn reason(
-        &self,
-        candidate: &Candidate,
-        changes: &Changes,
-        reached: &Reached,
-    ) -> Result<Option<Reason>, FullInput> {
+    /// Where `candidate` is, as the map sees it: on a changed line, or the map's mutant
+    /// at its position mapped to the map's tree, with its description.
+    fn locate(&self, candidate: &Candidate, changes: &Changes) -> Result<Located, FullInput> {
         let file = candidate.file.as_path();
         let lines = candidate.span.start.line..=candidate.span.end.line;
         let in_diff = changes
@@ -442,7 +471,7 @@ impl<'a> Selector<'a> {
             .find(|change| change.path == file)
             .is_some_and(|change| lines.clone().any(|line| change.head_lines.contains(&line)));
         if in_diff {
-            return Ok(Some(Reason::InDiff));
+            return Ok(Located::InDiff);
         }
         let line_map = self.lines.get(file);
         let at_map = lines
@@ -453,7 +482,7 @@ impl<'a> Selector<'a> {
             })
             .collect::<Option<Vec<_>>>();
         let Some(at_map) = at_map else {
-            return Ok(Some(Reason::ChangedSinceMap));
+            return Ok(Located::ChangedSinceMap);
         };
         let span = Span::quad(
             at_map[0],
@@ -461,11 +490,10 @@ impl<'a> Selector<'a> {
             at_map[at_map.len() - 1],
             candidate.span.end.column,
         );
-        let mutant = self
-            .map
+        self.map
             .mutants
             .iter()
-            .find(|m| {
+            .position(|m| {
                 m.file == file.as_str() && m.span == span && m.description == candidate.description
             })
             .ok_or_else(|| FullInput::MutantNotInMap {
@@ -473,7 +501,23 @@ impl<'a> Selector<'a> {
                     "{file}:{}:{}: {}",
                     candidate.span.start.line, candidate.span.start.column, candidate.description
                 ),
-            })?;
+            })
+            .map(Located::At)
+    }
+
+    /// Why `candidate` runs, or `None`.
+    fn reason(
+        &self,
+        candidate: &Candidate,
+        changes: &Changes,
+        reached: &Reached,
+    ) -> Result<Option<Reason>, FullInput> {
+        let mutant = match self.locate(candidate, changes)? {
+            Located::InDiff => return Ok(Some(Reason::InDiff)),
+            Located::ChangedSinceMap => return Ok(Some(Reason::ChangedSinceMap)),
+            Located::At(index) => &self.map.mutants[index],
+        };
+        let file = candidate.file.as_path();
         Ok(match (&mutant.plan, mutant.selection) {
             (MapPlan::Tests(tests), Some(selection)) => tests
                 .iter()

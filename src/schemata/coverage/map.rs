@@ -578,7 +578,7 @@ type Place = (String, (usize, usize), (usize, usize));
 
 /// `path` relative to the first of `dirs` it is under, with `/` separators, or `path`
 /// as given.
-fn relative_to_any(path: &str, dirs: &[Utf8PathBuf]) -> String {
+pub(crate) fn relative_to_any(path: &str, dirs: &[Utf8PathBuf]) -> String {
     dirs.iter()
         .find_map(|dir| Utf8Path::new(path).strip_prefix(dir).ok())
         .map_or_else(

@@ -4266,7 +4266,7 @@ git commit -m 'Take the concurrent verdict from the map in a scoped run, capped 
 **Files:** modify `src/schemata/mod.rs`, `src/schemata/run.rs`, `src/schemata/plan.rs`
 (`FallbackReason`), `src/lab.rs`, `src/timeouts.rs`, `tests/main.rs`.
 
-- [ ] **Step 1: write the failing tests.**
+- [x] **Step 1: write the failing tests.**
 
 ```rust
 #[test]
@@ -4374,11 +4374,17 @@ fn coverage_scope_run_retests_missed_mutants_classically_when_an_env_cleared_exe
 }
 ```
 
-- [ ] **Step 2: watch them fail.** Filter `test(/^coverage_scope_run_(baselines|refuses|retests)/)`.
+- [x] **Step 2: watch them fail.** Filter `test(/^coverage_scope_run_(baselines|refuses|retests)/)`.
   Expected: the first fails on the missing `baseline_tests`, the second on exit 0 with the
-  variable set, the third on exit 2. Count: 3.
+  variable set, the third on exit 2. Count: 3. Batch G: the filter matched 3, and all 3 failed.
+  The first failed at `main.rs:5545` on the missing `baseline_tests`. **The other two
+  expectations were wrong.** The second exited 4, and its stderr did not name
+  `breaks_when_asked`: `LIMIT`'s mutants are the only ones selected, none is embedded, and the
+  classic way ran its own full baseline. The third exited 0, and failed at `main.rs:5612`: both
+  mutants fell back as `markers_not_recorded`, because the only process that runs `main.rs`'s
+  code clears its environment.
 
-- [ ] **Step 3: implement.** Doc comment on the narrowed baseline, verbatim:
+- [x] **Step 3: implement.** Doc comment on the narrowed baseline, verbatim:
 
 ```rust
 /// In a scoped run, the baseline runs only the selected mutants' plan tests, captured
@@ -4417,7 +4423,28 @@ INTENT:
 - `scope.front_half` gains `baseline_tests`, `baseline_seconds`, `lazy_baselines` and
   `lazy_baseline_seconds`.
 
-- [ ] **Step 4: watch them pass. Step 5: commit.**
+**Departures, Batch G, Task 17.**
+
+| Departure | Why |
+|---|---|
+| An added test, `coverage_scope_run_proves_each_killer_s_command_once_in_coverage_scope_tree`. A change to `add` selects its mutants on the changed line, the narrowed baseline runs no test, and each kill is proven. It asserts one lazy baseline for the one command. RED, with the re-check under the lock removed: `main.rs:5609`, `left: 4`, `right: 1`. Before the lock, four workers proved one command at once | "That run happens on the command's first such kill" is a contract, and nothing else checks it |
+| The added test first asserted that a red tree refuses on the embedded path, with `COVERAGE_SCOPE_BREAK` set. **That premise was wrong.** It exited 0: each kill was by `add_small_numbers` in a selected run, `--exact tests::add_small_numbers`, which passes with no mutant active. No test reaches the embedded path's red tree. The classic path's is reached by the plan's second test | a selected run's command holds only the selected tests |
+| New file `src/lazy_baseline.rs`: `LazyBaselines` and `RedTree`, shared by `lab.rs` and the schemata runner. `LazyBaselines::prove` runs a command once per run under one lock. The verbatim doc comment is on `schemata::Narrowing` | both the classic and the embedded path prove kills |
+| A scoped run with no embedded mutant runs no classic baseline. `lab::test_mutants` takes `ScopedClassic`: the map's known tests, its baseline time for the timeout, and the shared `LazyBaselines`. After `SchemaChangesBehavior`, the classic way still runs its own baseline | the plan's second test selects only fallback mutants, and with a full classic baseline the lazy baseline never runs |
+| The sandbox check that falls back every mutant as `markers_not_recorded` is skipped when the narrowed baseline passed no test. The debug event `schemata.baseline.markers.unchecked` records it. The map's run made the check with the same arguments on the same target. The map does not record that verdict, so a sandboxed tree whose map run fell back every mutant passes this unchecked. Raised as an open question | a baseline that runs no test can't record a process |
+| In a scoped run, a missed embedded mutant's outcome waits for the end of the mutants as `Tested::Missed`. `Runner::finish_missed` records it, or hands it to the classic way as `FallbackReason::EnvironmentClearedDuringMutants` | "before its outcome is recorded" |
+| `PhaseResult` gains `failed_command`, not serialized: the argv of the replayed command that failed, with its filters. A `cargo test` phase leaves it `None`, and its proof runs the selection's `cargo test` argv | the proof replays the command the kill failed in |
+| Each selection's filter is `--exact` and the plan tests' names. A selection whose `cargo test` argv names no map selection runs a full baseline. The plan tests are those of every selected mutant, fallback ones too. The filters are taken off each captured command: a libtest binary takes them last, rustdoc as `--test-args` pairs. A command that does not end with them sends every mutant to `cargo test` | the replayed commands must run every test for a mutant |
+| `select_located` returns the selection and each candidate's index in `map.mutants`. `Selection` is unchanged, and `select` is `#[cfg(test)]`. `ScopeRecord.at_map` holds the index by mutant name | the narrowed baseline needs each selected mutant's plan |
+| A test the narrowed baseline passed is known by its binary target and name (`fail_fast::passed_tests_by_binary`) | a name alone can be in two binaries |
+| `KnownTestsBySelection::add_names` adds the map's tests that passed alone. `stops_on_failure` is split out of `known_tests` | both use the same options check |
+| `Timeouts::from_baseline_at_least` and `from_test_baseline` | the map's baseline sets the floor, or the whole timeout with no baseline |
+| The env-cleared executables compare relative to the scratch target directories. `map::relative_to_any` is `pub(crate)` | the map's paths are relative, and the markers' are absolute |
+| The plan names `src/schemata/plan.rs` for `FallbackReason`. The commit also includes `src/lazy_baseline.rs`, `src/main.rs`, `src/fail_fast.rs`, `src/outcome.rs`, `src/outcome/timing.rs`, `src/output.rs`, `src/cargo.rs`, `src/scope/mod.rs`, `src/scope/select.rs` and `src/schemata/coverage/map.rs` | the rows above |
+
+- [x] **Step 4: watch them pass. Step 5: commit.** Batch G: the 3 and the added test passed.
+  The `coverage_scope_`, `base_coverage_`, `scope::`, `schemata`, `fail_fast`, `timeouts` and
+  `lab` filter: 257 passed, 0 `SKIPPED`.
 
 ```
 cargo fmt --all && cargo clippy --all-targets --all-features -- -D warnings

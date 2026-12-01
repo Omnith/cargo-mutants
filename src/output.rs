@@ -822,6 +822,7 @@ src/process.rs:248:5: replace get_command_output -> Result<String> with Ok(Strin
             process_status: Exit::Success,
             argv: vec!["cargo".into(), "test".into()],
             failed_test: None,
+            failed_command: None,
         });
         outcome
     }
@@ -984,6 +985,7 @@ src/process.rs:248:5: replace get_command_output -> Result<String> with Ok(Strin
             process_status: Exit::Success,
             argv: argv("build"),
             failed_test: None,
+            failed_command: None,
         });
         outcome.add_phase_result(PhaseResult {
             phase: Phase::Test,
@@ -991,6 +993,7 @@ src/process.rs:248:5: replace get_command_output -> Result<String> with Ok(Strin
             process_status: Exit::Failure(101),
             argv: argv("test"),
             failed_test: None,
+            failed_command: None,
         });
         outcome
     }

@@ -37,7 +37,7 @@ use tracing::{debug, trace, warn};
 use self::diff::Changes;
 use self::foreign::MethodCallers;
 use self::resolve::{Resolution, resolve};
-use self::select::{Candidate, Selection, select};
+use self::select::{Candidate, Selection, select_located};
 use self::tree::{CrateRoot, Tree};
 use crate::exit_code::ExitCode;
 use crate::in_diff::DiffFilterError;
@@ -297,6 +297,9 @@ pub(crate) struct ScopeRecord {
     /// The map, when its version, arguments, configuration and target match this run's.
     /// The front half of the run reads it.
     pub base: Option<CoverageMap>,
+    /// Each mutant's index in the map's `mutants`, by its name with its line and column,
+    /// for those the map holds at the same position and with the same description.
+    pub at_map: HashMap<String, usize>,
 }
 
 /// The record of a scoped run, as `schemata.json` → `scope` holds it.
@@ -321,6 +324,15 @@ pub(crate) struct FrontHalf {
     /// Where the verdict on tests run at once came from, step (a).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub concurrent_baseline: Option<Source>,
+    /// Step (b): the tests the narrowed baseline ran, and its seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub baseline_tests: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub baseline_seconds: Option<f64>,
+    /// Step (b): the commands run with no mutant active to prove a killer, and their
+    /// seconds.
+    pub lazy_baselines: usize,
+    pub lazy_baseline_seconds: f64,
 }
 
 /// Where a front-half answer came from.
@@ -441,6 +453,7 @@ pub(crate) fn scope_mutants(
         reasons: HashMap::new(),
         method_callers: None,
         base: None,
+        at_map: HashMap::new(),
     };
     let mut marks = 0;
     let map = match read {
@@ -473,14 +486,20 @@ pub(crate) fn scope_mutants(
                         marks = found.len();
                     }
                     let candidates = mutants.iter().map(candidate).collect::<Vec<_>>();
-                    select(
+                    let (selection, located) = select_located(
                         &candidates,
                         &resolution,
                         &changes,
                         &map,
                         &trees.base,
                         &workspace_packages.packages(&options.packages),
-                    )
+                    );
+                    record.at_map = mutants
+                        .iter()
+                        .zip(located)
+                        .filter_map(|(mutant, index)| Some((mutant.name(true), index?)))
+                        .collect();
+                    selection
                 }
             };
             record.base = Some(map);

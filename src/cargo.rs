@@ -108,6 +108,7 @@ pub fn run_cargo(
         process_status,
         argv,
         failed_test,
+        failed_command: None,
     })
 }
 

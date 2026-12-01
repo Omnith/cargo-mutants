@@ -38,6 +38,35 @@ impl Timeouts {
         }
     }
 
+    /// As [`Self::from_baseline`], with the test baseline taken as at least `floor`.
+    ///
+    /// A scoped run's baseline runs only some of the tests, so the full baseline its
+    /// coverage map recorded bounds them from below.
+    pub fn from_baseline_at_least(
+        baseline: &ScenarioOutcome,
+        floor: Duration,
+        options: &Options,
+    ) -> Timeouts {
+        let test = baseline
+            .phase_result(Phase::Test)
+            .map_or(floor, |pr| max(pr.duration, floor));
+        Timeouts {
+            build: build_timeout(
+                baseline.phase_result(Phase::Build).map(|pr| pr.duration),
+                options,
+            ),
+            test: Some(test_timeout(Some(test), options)),
+        }
+    }
+
+    /// For a run with no baseline, whose tests took `test` in a baseline elsewhere.
+    pub fn from_test_baseline(test: Duration, options: &Options) -> Timeouts {
+        Timeouts {
+            build: build_timeout(None, options),
+            test: Some(test_timeout(Some(test), options)),
+        }
+    }
+
     pub fn without_baseline(options: &Options) -> Timeouts {
         Timeouts {
             build: build_timeout(None, options),
