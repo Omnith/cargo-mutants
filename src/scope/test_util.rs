@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 
 use camino::{Utf8Path, Utf8PathBuf};
+use similar::TextDiff;
 
 use super::FullInput;
 use super::tree::{CrateRoot, Tree};
@@ -59,4 +60,13 @@ fn crate_root(path: &Utf8Path) -> Option<CrateRoot> {
 #[expect(dead_code, reason = "the resolution tests of later tasks use it")]
 pub(crate) fn set<const N: usize>(items: [&str; N]) -> BTreeSet<String> {
     items.into_iter().map(str::to_owned).collect()
+}
+
+/// The unified diff from `base` to `head` of one file at `path`, with `a/` and `b/`
+/// prefixes, as `git diff` writes it.
+pub(crate) fn unified(path: &str, base: &str, head: &str) -> String {
+    TextDiff::from_lines(base, head)
+        .unified_diff()
+        .header(&format!("a/{path}"), &format!("b/{path}"))
+        .to_string()
 }

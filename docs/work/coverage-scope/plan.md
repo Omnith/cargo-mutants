@@ -1327,7 +1327,7 @@ git commit -m 'Give the map each fallback mutant'"'"'s first failing test and ea
 
 **Files:** create `src/scope/diff.rs`. Modify `src/scope/test_util.rs` (`unified`).
 
-- [ ] **Step 1: write the interface.**
+- [x] **Step 1: write the interface.**
 
 ```rust
 /// The lines one file's diff changes, read on both sides.
@@ -1378,7 +1378,7 @@ In `test_util.rs`:
 pub(crate) fn unified(path: &str, base: &str, head: &str) -> String
 ```
 
-- [ ] **Step 2: write the failing tests** in `diff.rs`'s `mod test`.
+- [x] **Step 2: write the failing tests** in `diff.rs`'s `mod test`.
 
 ```rust
 #[test]
@@ -1506,10 +1506,10 @@ fn a_rename_keeps_its_base_path_and_a_reverse_that_needs_fuzz_is_base_text() {
 The second test runs the binary entry that design Measured 4 read but did not run. The fourth
 holds the rename, the fuzz and the search (design, Part 2).
 
-- [ ] **Step 3: watch them fail.** `cargo nextest run --all-features -E 'test(/scope::diff::/)'`.
+- [x] **Step 3: watch them fail.** `cargo nextest run --all-features -E 'test(/scope::diff::/)'`.
   Expected count once they compile: 4.
 
-- [ ] **Step 4: implement** with `flickzeug`, as `in_diff.rs` does. Strip an `a/` or `b/`
+- [x] **Step 4: implement** with `flickzeug`, as `in_diff.rs` does. Strip an `a/` or `b/`
   prefix. A modified path of `/dev/null` takes the original path. `base_lines` and `head_lines`
   walk each hunk from `old_range().start()` and `new_range().start()`. `base_path` is the
   patch's original path. `base_text` builds the base by position from each hunk's
@@ -1520,9 +1520,22 @@ holds the rename, the fuzz and the search (design, Part 2).
   still applies a stale hunk at another place. `unified` uses
   `similar::TextDiff::from_lines(base, head).unified_diff().header(…)`.
 
-- [ ] **Step 5: watch them pass.** Expected: 4 passed.
+**Departures, Batch C, Task 6.** RED: all four tests failed against a stub that read no files.
+Two failed at `changes.files[0]` with `index out of bounds`. The others failed at the file list
+(`diff.rs:157`) and at the base text (`diff.rs:173`).
 
-- [ ] **Step 6: commit.**
+| Departure | Why |
+|---|---|
+| An added test, `check_head_refuses_a_diff_whose_head_side_differs_from_a_file_that_is_not_rust`. RED at `diff.rs:461` with a probe that skipped files that are not Rust, as `--in-diff` does. Reversed by an edit. Task 6's count is 5 | nothing else guards `check_head`. A break lets a stale diff of a data file through, and `--in-diff` never checks such a file |
+| `in_diff::mismatched_line` is split out of `check_diff_new_text_matches`. `check_head` and `--in-diff` both call it. `in_diff.rs` is not in this task's file list | `check_head` fails as `--in-diff` fails, with the same message |
+| `Changes` holds its hunks owned, in private `Patch`, `Hunk` and `HunkLine` types, each line with its line ending | the interface gives `Changes` no lifetime, and `flickzeug`'s patches borrow the diff text |
+| `base_text` reads a `None` head text as empty. A file the diff does not name, with `None`, is empty text | a deleted file and an absent file then take one path |
+| `check_head` skips a deleted file and a patch with no hunks. A file with hunks that `read` gives `None` for is `MismatchedDiff` | neither has head lines to check. The diff says the second file exists at the head, and it does not |
+| An empty diff parses as `Changes` with no files. A patch that names no file on either side is `InvalidDiff` | the plan did not say. The caller decides what an empty diff means, as `--in-diff` does with `EmptyDiff` |
+
+- [x] **Step 5: watch them pass.** Expected: 4 passed. Batch C: 5 passed, with the added test.
+
+- [x] **Step 6: commit.**
 
 ```
 cargo fmt --all && cargo clippy --all-targets --all-features -- -D warnings

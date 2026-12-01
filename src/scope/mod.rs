@@ -8,6 +8,7 @@
 //!
 //! See `docs/work/coverage-scope/design.md`.
 
+pub(crate) mod diff;
 #[cfg(test)]
 mod test_util;
 pub(crate) mod tree;
@@ -18,6 +19,9 @@ pub(crate) mod tree;
 pub(crate) enum FullInput {
     /// An indexed file that `syn` can't parse.
     Parse { file: String },
+    /// A file whose base text the diff can't rebuild: a `.rs` patch with no hunks, or a
+    /// hunk whose head lines differ from the tree at its stated range.
+    BaseText { file: String },
 }
 
 impl FullInput {
@@ -25,6 +29,7 @@ impl FullInput {
     pub(crate) fn kind(&self) -> &'static str {
         match self {
             FullInput::Parse { .. } => "parse",
+            FullInput::BaseText { .. } => "base_text",
         }
     }
 }

@@ -174,24 +174,34 @@ fn check_diff_new_text_matches(diffs: &[Diff<str>], mutants: &[Mutant]) -> Resul
             for (lineno, diff_content) in reconstructed {
                 let source_content = lines.get(lineno - 1).unwrap_or(&"");
                 if diff_content != *source_content {
-                    warn!(
-                        ?path,
-                        lineno,
-                        ?diff_content,
-                        ?source_content,
-                        "Diff content doesn't match source file"
-                    );
-                    bail!(formatdoc! { "\
-                        Diff content doesn't match source file: {path} line {lineno}
-                        diff has:   {diff_content:?}
-                        source has: {source_content:?}
-                        The diff might be out of date with this source tree.
-                    "});
+                    bail!(mismatched_line(path, lineno, diff_content, source_content));
                 }
             }
         }
     }
     Ok(())
+}
+
+/// The message for a diff whose new text differs from the source tree at `lineno`.
+pub(crate) fn mismatched_line(
+    path: &Utf8Path,
+    lineno: usize,
+    diff_content: &str,
+    source_content: &str,
+) -> String {
+    warn!(
+        ?path,
+        lineno,
+        ?diff_content,
+        ?source_content,
+        "Diff content doesn't match source file"
+    );
+    formatdoc! { "\
+        Diff content doesn't match source file: {path} line {lineno}
+        diff has:   {diff_content:?}
+        source has: {source_content:?}
+        The diff might be out of date with this source tree.
+    "}
 }
 
 /// Remove the `b/` prefix commonly found in paths within diffs.
