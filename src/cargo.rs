@@ -81,7 +81,10 @@ pub fn run_cargo(
     )?;
     // The test that caught a mutant, which a coverage map records.
     let stopped = scenario_output.take_failed_test();
-    let failed_test = if phase == Phase::Test && !process_status.is_success() {
+    let failed_test = if phase == Phase::Test
+        && !process_status.is_success()
+        && process_status != Exit::Timeout
+    {
         failed_test(
             &scenario_output.log_since(log_start)?,
             stopped.as_deref(),

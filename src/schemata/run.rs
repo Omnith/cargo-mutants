@@ -1013,7 +1013,8 @@ impl Runner<'_> {
             self.run_tests(id, selection, commands, timeout, log, stop_on_failure)?;
         let mut phase = test_phase(start.elapsed(), status, argv);
         let stopped = log.take_failed_test();
-        if !status.is_success() {
+        // A timeout catches nothing, whatever failed before it.
+        if !status.is_success() && status != Exit::Timeout {
             phase.failed_test = failed_test(
                 &log.log_since(log_start)?,
                 stopped.as_deref(),

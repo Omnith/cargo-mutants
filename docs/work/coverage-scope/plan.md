@@ -1305,6 +1305,7 @@ pub(crate) struct FailedTest {
 | A confirm killer the map can't name makes the plan `All` | the outcome rests on a test no index names |
 | `FailedTest` is in `src/outcome.rs`, beside `PhaseResult` | its first user |
 | `SelectionCoverage::doctests()`, for `complete` | the selection's doctest count was private |
+| A timed-out test phase names no failed test. Batch B's first Task 5 commit named one, which was wrong: a test that failed before a timeout would have joined a confirm-path plan | a timeout is not a catch |
 
 - [x] **Step 4: watch them pass.** Same command. Expected: 2 passed, 0 `SKIPPED`. Batch B: 2 passed,
   0 `SKIPPED`.
