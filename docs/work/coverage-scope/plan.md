@@ -2162,7 +2162,7 @@ git commit -m 'Resolve macros where the probe found their coverage and by name, 
 The design's Part 2, "The type-name rule", is the contract. Measured 15 is why a derived type
 cannot resolve by extent. Measured 17 is why this rule replaced the full fallback.
 
-- [ ] **Step 1: write the interface.** `FullInput` gains `UnattributedDerive { file: String, line:
+- [x] **Step 1: write the interface.** `FullInput` gains `UnattributedDerive { file: String, line:
   usize }`, `UnknownGenerator { file: String, line: usize, item: String, generator: String }` and
   `MacroDerivedType { file: String, line: usize, macro_name: String }`. `Why` gains
   `Derived(String)`, rendered `derived <type>`.
@@ -2194,7 +2194,7 @@ Record the version and what you read in the batch report. **The table listed fou
 plan review. That was wrong:** 2.0.2 also defines `PrimaryKey`, `Relation` and `ActiveModelEx`,
 and its derives require a `ModelEx`, which rbp's dense entities construct.
 
-- [ ] **Step 2: write the failing tests** in `resolve.rs`'s `mod test`.
+- [x] **Step 2: write the failing tests** in `resolve.rs`'s `mod test`.
 
 ```rust
 const SHAPES: &str = indoc! {r#"
@@ -2445,10 +2445,10 @@ attribute, so the plan specified a narrower rule than the one measured. The last
 displacement shape 4, which this rule now resolves. The last is the one inference shape the rule
 marks (design, Measured 18): the test names no T\* type and calls no helper that does.
 
-- [ ] **Step 3: watch them fail.** Filter `test(/scope::resolve::/)`. Expected count: 17, of which
-  the 6 new ones fail.
+- [x] **Step 3: watch them fail.** Filter `test(/scope::resolve::/)`. Expected count: 17, of which
+  the 6 new ones fail. Batch D: 18, with Batch C's added test, of which the 6 new ones failed.
 
-- [ ] **Step 4: implement.** Doc comment on the entry point in `typename.rs`, verbatim:
+- [x] **Step 4: implement.** Doc comment on the entry point in `typename.rs`, verbatim:
 
 ```rust
 /// Mark what a change to a derived type can reach (design, Part 2, the type-name rule).
@@ -2505,9 +2505,53 @@ INTENT:
   (Task 9).
 - Visibility: `pub(crate)` for what `resolve.rs` calls, private for the rest.
 
-- [ ] **Step 5: watch them pass.** Expected: 17 passed.
+**Departures, Batch D, Task 10.** RED: all six new tests failed against Task 9's resolver.
 
-- [ ] **Step 6: commit.**
+| Test | RED |
+|---|---|
+| `a_change_to_a_derived_type_marks_what_names_it_or_a_type_that_holds_it_aliases_included` | `resolve.rs:976`. The named-item rule marked only `first`, `origin` and `tests::origin_is_zero` |
+| `a_change_to_an_entity_model_marks_what_names_its_generated_companions` | `resolve.rs:1021`, `left: {}` |
+| `a_change_to_a_macro_that_emits_a_derived_type_marks_what_names_the_type` | `resolve.rs:1089`, `left: {"src/lib.rs:1-6"}`, without `first` |
+| `a_derived_type_the_rule_cannot_compute_runs_full` | `resolve.rs:1128`, `left: None`, `right: Some("unknown_generator")` |
+| `a_derive_replaced_by_a_manual_impl_marks_what_names_the_type` | `resolve.rs:1152`, `left: ["names P"]`, `right: ["derived P"]` |
+| `a_test_that_assigns_an_unturbofished_deserialize_into_a_field_is_marked` | `resolve.rs:1176`, `left: {}` |
+
+**The companion table was read from `sea-orm-macros` 2.0.4.** That is the registry's
+`max_stable_version` on 2026-12-02. 2.0.4 defines more than the plan's eight names.
+`DeriveEntityModel` defines `Entity`, `Column`, `PrimaryKey` and `ActiveModel`
+(`derives/entity_model.rs:141`, `:554`, `:601`; `derives/active_model.rs:84`).
+`#[sea_orm::model]` (`lib.rs:1398`, `derives/model_ex.rs:21`) keeps `Model`, adds `ModelEx`, and
+derives `DeriveModelEx` and `DeriveActiveModelEx` on it. Those define `Relation` and
+`RelatedEntity` (`model_ex.rs:1353`, `:1366`), `TypedColumn` and the const `COLUMN`
+(`typed_column.rs:92`, `:101`), `EntityLoader`, `EntityReverse`, `EntityLoaderWith`,
+`EntityLoaderNest` and the trait `EntityLoaderWithParam` (`entity_loader.rs:749-792`), and
+`ActiveModelEx` (`active_model_ex.rs:844`).
+
+| Departure | Why |
+|---|---|
+| An added test, `a_derived_type_marks_where_a_name_resolves_to_it_and_where_a_name_is_ambiguous`. It was written after `paths.rs`. RED at `resolve.rs:1383` with a probe that took every definition of each name: it marked `own`, `elsewhere` and `theirs`, and not `shut`. Reversed by an edit. Task 10's count is 19 | the plan's tests hold one definition per name, so none fails when resolution stops narrowing or stops reading a glob of an enum's variants. A break over-selects or under-selects with no signal |
+| `SEA_ORM_ENTITY` holds the 16 names above, and its doc names 2.0.4 and what each macro defines | read from the source the registry serves. `COLUMN` is a const and `EntityLoaderWithParam` a trait: a function that names either reaches code generated from the model's fields |
+| `sea_orm::compact_model` is not a key. A change to a compact model is `unknown_generator` | the plan's table has two keys. rbp uses `#[sea_orm::model]` only. Adding the key is one line if a consumer needs it |
+| `unknown_generator` applies to a struct, enum, union or `type` alias, never to a function | design rule 6 is under the type-name rule. On functions, `#[tokio::test]` would run every change to an async test full |
+| A type is derived when it has a derive, or an attribute macro in `COMPANIONS`, at the base or at the head. Any other type stays on the named-item rule | a `#[sea_orm::model]` struct need not carry a derive. A type the head gives its first derive is a changed derived type |
+| A changed `derive(` line in a `macro_rules!` definition goes to rule 5, not `unattributed_derive`. One in an invocation, in verbatim tokens or in no item is `unattributed_derive` | rule 5 attaches a definition's derive to the types it emits |
+| A qualified name resolves only through its qualifier. A qualifier that names a type means nothing, because the name is an associated item or a variant. A qualifier the tree does not hold, or a module that holds no such name, is ambiguous | the same-file step would resolve `other::Point` to a local `Point` |
+| A `use` resolves a name only in its own inline module. A module's own `use` items are followed as re-exports, to a depth of 8. A binding that does not settle the name leaves it ambiguous | `rustc` scopes a `use` to its module. Ambiguous is the safe side for this rule |
+| A `type` alias is a definition. It joins T\* when its right side holds a T\* type, and a function that names it is marked `derived <alias>` | the field walk then expands aliases with no second pass |
+| Test code is a function with an attribute whose last segment is `test`, one under `#[cfg(test)]` or `#[cfg(all(…, test, …))]` on itself or on an enclosing module, inline or declared, or one in a file with a `tests` path component | the plan named "a test function or test helper" only |
+| A file names a T\* type when it defines one, or a function, `const`, `static` or type in it names one | the inference rule's file test |
+| The deserializer call may sit under method calls, `?`, `.await` or parentheses | the plan's own test assigns `serde_json::from_str("{}").unwrap()` |
+| A transcriber emits a type when a `struct`, `enum` or `union` follows a `#[…]` that holds `derive`. The bindable metavariable is the first `$x:ident` after an optional `$(#[$m:meta])*` and an optional `$v:vis`. An invocation binds it with the identifier after its outer attributes, doc comments included, and `pub` or `pub(…)` | the plan stated the shapes. These are how the tokens are read |
+| An added derive marks `NoneMutants` for the type's package only | Task 13's selection adds each package in `packages.dependents` |
+| `Refers::Value` is a struct variant: the initializer's identifiers, and the paths its type and initializer hold | the named-item rule reads the first, the type-name rule the second |
+| `BUILT_IN` adds `unsafe`, which wraps a built-in such as `no_mangle`. Tool attributes are those the reference's "Tool attributes" lists: `clippy`, `rustfmt`, `diagnostic`, `miri` and `rust_analyzer` | the index omits both |
+| Task 9's `new_impl` still finds "a type the base has" as a named item of that name | it needs no derive information |
+
+- [x] **Step 5: watch them pass.** Expected: 17 passed. Batch D: 19 passed, with Batch C's and
+  Batch D's added tests. The `scope::` filter and the coverage map's tests: 35 passed. The
+  binary's unit tests: 518 passed, 1 skipped.
+
+- [x] **Step 6: commit.**
 
 ```
 cargo fmt --all && cargo clippy --all-targets --all-features -- -D warnings

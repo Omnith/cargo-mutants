@@ -10,10 +10,12 @@
 
 pub(crate) mod diff;
 pub(crate) mod lines;
+pub(crate) mod paths;
 pub(crate) mod resolve;
 #[cfg(test)]
 mod test_util;
 pub(crate) mod tree;
+pub(crate) mod typename;
 
 use std::collections::BTreeSet;
 
@@ -48,6 +50,24 @@ pub(crate) enum FullInput {
     /// A changed item-position macro invocation, or one a changed `macro_rules!` reaches,
     /// whose generated code [`PROBED`] cannot place.
     ItemMacro { file: String, line: usize },
+    /// A changed line holding `derive(` that no parsed type holds, such as one inside a
+    /// macro invocation, so the type it derives for is unknown.
+    UnattributedDerive { file: String, line: usize },
+    /// A change to a type that carries an attribute macro outside
+    /// [`typename::COMPANIONS`], which can generate types from the type's fields.
+    UnknownGenerator {
+        file: String,
+        line: usize,
+        item: String,
+        generator: String,
+    },
+    /// A change that reaches a `macro_rules!` whose transcriber emits a derived type under
+    /// a name the fork can't read.
+    MacroDerivedType {
+        file: String,
+        line: usize,
+        macro_name: String,
+    },
 }
 
 impl FullInput {
@@ -61,6 +81,9 @@ impl FullInput {
             FullInput::RenamedFile { .. } => "renamed_file",
             FullInput::NewDropImpl { .. } => "new_drop_impl",
             FullInput::ItemMacro { .. } => "item_macro",
+            FullInput::UnattributedDerive { .. } => "unattributed_derive",
+            FullInput::UnknownGenerator { .. } => "unknown_generator",
+            FullInput::MacroDerivedType { .. } => "macro_derived_type",
         }
     }
 }

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::RangeInclusive;
 
 use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
-use proc_macro2::{Spacing, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Spacing, TokenStream, TokenTree};
 use quote::ToTokens;
 use syn::spanned::Spanned;
 use syn::token::Brace;
@@ -42,6 +42,13 @@ struct IndexedFile {
     items: Vec<Item>,
     /// The lines of each `cfg` and `cfg_attr` attribute, wherever it is.
     cfg_lines: Vec<RangeInclusive<usize>>,
+    /// The module path of the file's top level within its crate, if a crate root reaches
+    /// it.
+    module: Option<Vec<String>>,
+    /// Every struct, enum, union and `type` alias outside a function's body.
+    types: Vec<TypeDef>,
+    /// What each `use` outside a function's body brings in.
+    uses: Vec<UseBinding>,
 }
 
 /// A crate root, from a target of a package's manifest.
@@ -100,6 +107,16 @@ pub(crate) enum ItemKind {
         name: String,
         const_fn: bool,
         idents: BTreeSet<String>,
+        /// The paths its tokens hold, macro bodies included.
+        paths: BTreeSet<Vec<String>>,
+        /// The path of the self type of the `impl` it is in.
+        self_type: Option<Vec<String>>,
+        /// It is test code: a test, a function under `#[cfg(test)]`, or one in a `tests`
+        /// directory.
+        test: bool,
+        /// Its body assigns into a field, or an index of one, the result of a call to a
+        /// deserializer with no turbofish, whose type is inferred from the field.
+        field_deserialize: bool,
     },
     /// A named item that is not a function: a `const`, `static`, `struct`, `enum`,
     /// `union`, `type`, trait header, associated item, trait method with no body, or
@@ -129,13 +146,66 @@ pub(crate) struct MacroItem {
     pub name: String,
     /// It is a `macro_rules!` definition, not an invocation.
     pub definition: bool,
+    /// For a definition, the derived types its transcribers emit.
+    pub emits: Emits,
+    /// For an invocation, the identifier after its leading outer attributes and its
+    /// visibility: what a `$name:ident` after nothing but those binds.
+    pub head_ident: Option<String>,
+}
+
+/// The structs, enums and unions with a `derive(…)` that a `macro_rules!` emits.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Emits {
+    /// Names written in a transcriber.
+    pub literal: BTreeSet<String>,
+    /// A transcriber names one by the `$name:ident` that the arm's matcher puts after
+    /// nothing but `$(#[$m:meta])*` and an optional `$v:vis`, which an invocation binds.
+    pub bound: bool,
+    /// A transcriber names one by any other metavariable, which the fork can't bind.
+    pub unbound: bool,
+}
+
+/// A struct, enum, union or `type` alias.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TypeDef {
+    pub name: String,
+    /// Its path within its file, as its [`Item`]'s.
+    pub path: String,
+    /// The inline module of its file it is in, as its [`Item`]'s.
+    pub module: String,
+    /// Its lines, its attributes and doc comments included.
+    pub lines: RangeInclusive<usize>,
+    /// The last segment of each name in its `derive(…)` and `cfg_attr(…, derive(…))`.
+    pub derives: BTreeSet<String>,
+    /// The path of each outer attribute, doc comments included, as its segments.
+    pub attributes: Vec<Vec<String>>,
+    /// The paths its fields' and variants' types hold, walked whole, or an alias's
+    /// right side.
+    pub holds: BTreeSet<Vec<String>>,
+    /// An enum's variants.
+    pub variants: BTreeSet<String>,
+}
+
+/// One name a `use` brings into its module.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UseBinding {
+    /// The inline module of its file it is in.
+    pub module: String,
+    /// The path it imports, or for a glob the path whose names it imports.
+    pub path: Vec<String>,
+    /// The name it binds, or `None` for a glob.
+    pub name: Option<String>,
 }
 
 /// What a named item's own tokens name, so that a name derives from the names in them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Refers {
-    /// The identifiers of a `const`'s or `static`'s initializer.
-    Value(BTreeSet<String>),
+    /// The identifiers of a `const`'s or `static`'s initializer, and the paths its type
+    /// and initializer hold.
+    Value {
+        idents: BTreeSet<String>,
+        paths: BTreeSet<Vec<String>>,
+    },
     /// The identifiers of a `type` alias's type.
     Alias(BTreeSet<String>),
     /// No name derives through it.
@@ -171,12 +241,14 @@ impl Tree {
                 file: krate.root.clone(),
                 module: Some(Vec::new()),
                 mod_dir: parent_dir(&krate.root),
+                test: false,
             })
             .collect();
         queue.extend(also.iter().map(|file| Reach {
             file: file.clone(),
             module: None,
             mod_dir: parent_dir(file),
+            test: false,
         }));
         while let Some(reach) = queue.pop_front() {
             if files.contains_key(&reach.file) {
@@ -196,6 +268,8 @@ impl Tree {
                 reached,
                 items,
                 cfg_lines,
+                types,
+                uses,
                 ..
             } = indexer;
             functions.sort_by(|a, b| (a.lines.start(), &a.path).cmp(&(b.lines.start(), &b.path)));
@@ -204,20 +278,23 @@ impl Tree {
             if reach.module.is_some() {
                 queue.extend(reached);
             }
-            files.insert(reach.file, (functions, items, cfg_lines));
+            let entry = IndexedFile {
+                text: String::new(),
+                functions,
+                items,
+                cfg_lines,
+                module: reach.module,
+                types,
+                uses,
+            };
+            files.insert(reach.file, entry);
         }
         // Take each indexed file's text only once the walk, which looks files up by
         // path, is done.
         let files = files
             .into_iter()
-            .map(|(file, (functions, items, cfg_lines))| {
-                let text = texts.remove(&file).expect("an indexed file has a text");
-                let indexed = IndexedFile {
-                    text,
-                    functions,
-                    items,
-                    cfg_lines,
-                };
+            .map(|(file, mut indexed): (Utf8PathBuf, IndexedFile)| {
+                indexed.text = texts.remove(&file).expect("an indexed file has a text");
                 (file, indexed)
             })
             .collect();
@@ -328,6 +405,38 @@ impl Tree {
         self.files.get(file)?.text.lines().nth(line.checked_sub(1)?)
     }
 
+    /// Every struct, enum, union and `type` alias, with its file, ordered by file.
+    pub(crate) fn types(&self) -> impl Iterator<Item = (&Utf8Path, &TypeDef)> {
+        self.files
+            .iter()
+            .flat_map(|(path, file)| file.types.iter().map(move |ty| (path.as_path(), ty)))
+    }
+
+    /// The struct, enum, union or `type` alias of `file` at `path`.
+    pub(crate) fn type_by_path(&self, file: &Utf8Path, path: &str) -> Option<&TypeDef> {
+        self.files
+            .get(file)?
+            .types
+            .iter()
+            .find(|ty| ty.path == path)
+    }
+
+    /// What the `use` items of `file` bring in.
+    pub(crate) fn uses(&self, file: &Utf8Path) -> &[UseBinding] {
+        self.files.get(file).map_or(&[], |file| &file.uses)
+    }
+
+    /// The module path of the top level of `file` within its crate, if a crate root
+    /// reaches it.
+    pub(crate) fn file_module(&self, file: &Utf8Path) -> Option<&[String]> {
+        self.files.get(file)?.module.as_deref()
+    }
+
+    /// The crate roots the tree was parsed from.
+    pub(crate) fn crates(&self) -> &[CrateRoot] {
+        &self.crates
+    }
+
     /// The package directory of the crate root with the longest prefix of `file`.
     pub(crate) fn package_of(&self, file: &Utf8Path) -> Option<&Utf8Path> {
         self.crates
@@ -348,6 +457,8 @@ struct Reach {
     /// The directory in which an unattributed `mod foo;` at the file's top level looks
     /// for `foo.rs` or `foo/mod.rs`.
     mod_dir: Utf8PathBuf,
+    /// A `#[cfg(test)]` module declared it, so its functions are test code.
+    test: bool,
 }
 
 /// Collects one file's functions and the files its `mod` and `include!` items reach.
@@ -364,8 +475,14 @@ struct Indexer<'a> {
     reached: Vec<Reach>,
     items: Vec<Item>,
     cfg_lines: Vec<RangeInclusive<usize>>,
+    types: Vec<TypeDef>,
+    uses: Vec<UseBinding>,
     /// How many function bodies enclose the item being visited.
     fn_depth: usize,
+    /// How many `#[cfg(test)]` modules enclose the item being visited.
+    test_depth: usize,
+    /// The self type of each enclosing `impl`, or `None` for a trait, innermost last.
+    self_types: Vec<Option<Vec<String>>>,
 }
 
 impl<'a> Indexer<'a> {
@@ -380,7 +497,11 @@ impl<'a> Indexer<'a> {
             reached: Vec::new(),
             items: Vec::new(),
             cfg_lines: Vec::new(),
+            types: Vec::new(),
+            uses: Vec::new(),
             fn_depth: 0,
+            test_depth: 0,
+            self_types: Vec::new(),
         }
     }
 
@@ -406,10 +527,29 @@ impl<'a> Indexer<'a> {
         const_fn: bool,
         attrs: &[Attribute],
         node: &impl ToTokens,
+        body: &syn::Block,
         visit: impl FnOnce(&mut Self),
     ) {
         let span = node.span();
         let first = first_line(attrs, span);
+        let self_type = if self.fn_depth == 0 {
+            self.self_types.last().cloned().flatten()
+        } else {
+            None
+        };
+        let test = self.test_depth > 0
+            || self.reach.test
+            || self.reach.file.components().any(|c| c.as_str() == "tests")
+            || attrs.iter().any(|attr| {
+                is_cfg_test(attr)
+                    || attr
+                        .path()
+                        .segments
+                        .last()
+                        .is_some_and(|s| s.ident == "test")
+            });
+        let mut deserialize = FieldDeserialize(false);
+        deserialize.visit_block(body);
         self.namespace.push(name.clone());
         let path = self.namespace.join("::");
         let crate_path = self.reach.module.as_ref().map(|module| {
@@ -429,6 +569,10 @@ impl<'a> Indexer<'a> {
                 name,
                 const_fn,
                 idents: idents(node.to_token_stream()),
+                paths: paths(node.to_token_stream()),
+                self_type,
+                test,
+                field_deserialize: deserialize.0,
             },
         });
         self.functions.push(FnItem {
@@ -495,6 +639,53 @@ impl<'a> Indexer<'a> {
         self.record(Some(&name), attrs, node.span(), None, kind);
     }
 
+    /// Record a struct, enum, union or `type` alias, unless it is inside a function's
+    /// body.
+    fn type_def(
+        &mut self,
+        ident: &syn::Ident,
+        attrs: &[Attribute],
+        node: &impl Spanned,
+        holds: BTreeSet<Vec<String>>,
+        variants: BTreeSet<String>,
+    ) {
+        if self.fn_depth > 0 {
+            return;
+        }
+        let name = ident.to_string();
+        let path = self
+            .namespace
+            .iter()
+            .chain([&name])
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join("::");
+        let outer = attrs
+            .iter()
+            .filter(|attr| matches!(attr.style, AttrStyle::Outer));
+        self.types.push(TypeDef {
+            name,
+            path,
+            module: self.modules.join("::"),
+            lines: first_line(attrs, node.span())..=node.span().end().line,
+            derives: outer
+                .clone()
+                .flat_map(|attr| derive_names(attr.meta.to_token_stream()))
+                .collect(),
+            attributes: outer
+                .map(|attr| {
+                    attr.path()
+                        .segments
+                        .iter()
+                        .map(|s| s.ident.to_string())
+                        .collect()
+                })
+                .collect(),
+            holds,
+            variants,
+        });
+    }
+
     /// Record each inner attribute in `attrs` as a module-level item, in the module
     /// being visited.
     fn inner_attributes(&mut self, attrs: &[Attribute]) {
@@ -541,6 +732,7 @@ impl<'ast> Visit<'ast> for Indexer<'_> {
             node.sig.constness.is_some(),
             &node.attrs,
             node,
+            &node.block,
             |this| {
                 syn::visit::visit_item_fn(this, node);
             },
@@ -553,6 +745,7 @@ impl<'ast> Visit<'ast> for Indexer<'_> {
             node.sig.constness.is_some(),
             &node.attrs,
             node,
+            &node.block,
             |this| {
                 syn::visit::visit_impl_item_fn(this, node);
             },
@@ -560,12 +753,13 @@ impl<'ast> Visit<'ast> for Indexer<'_> {
     }
 
     fn visit_trait_item_fn(&mut self, node: &'ast TraitItemFn) {
-        if node.default.is_some() {
+        if let Some(body) = &node.default {
             self.function(
                 node.sig.ident.to_string(),
                 node.sig.constness.is_some(),
                 &node.attrs,
                 node,
+                body,
                 |this| {
                     syn::visit::visit_trait_item_fn(this, node);
                 },
@@ -586,42 +780,64 @@ impl<'ast> Visit<'ast> for Indexer<'_> {
                 ItemKind::Module("const _"),
             );
         } else {
-            let refers = Refers::Value(idents(node.expr.to_token_stream()));
+            let refers = value(&node.ty, &node.expr);
             self.named(&node.ident, &node.attrs, node, refers);
         }
         syn::visit::visit_item_const(self, node);
     }
 
     fn visit_item_static(&mut self, node: &'ast ItemStatic) {
-        let refers = Refers::Value(idents(node.expr.to_token_stream()));
+        let refers = value(&node.ty, &node.expr);
         self.named(&node.ident, &node.attrs, node, refers);
         syn::visit::visit_item_static(self, node);
     }
 
     fn visit_item_struct(&mut self, node: &'ast ItemStruct) {
         self.named(&node.ident, &node.attrs, node, Refers::Nothing);
+        let holds = field_paths(&node.fields);
+        self.type_def(&node.ident, &node.attrs, node, holds, BTreeSet::new());
         syn::visit::visit_item_struct(self, node);
     }
 
     fn visit_item_enum(&mut self, node: &'ast ItemEnum) {
         self.named(&node.ident, &node.attrs, node, Refers::Nothing);
+        let holds = node
+            .variants
+            .iter()
+            .flat_map(|variant| field_paths(&variant.fields))
+            .collect();
+        let variants = node.variants.iter().map(|v| v.ident.to_string()).collect();
+        self.type_def(&node.ident, &node.attrs, node, holds, variants);
         syn::visit::visit_item_enum(self, node);
     }
 
     fn visit_item_union(&mut self, node: &'ast ItemUnion) {
         self.named(&node.ident, &node.attrs, node, Refers::Nothing);
+        let holds = node
+            .fields
+            .named
+            .iter()
+            .flat_map(|field| paths(field.ty.to_token_stream()))
+            .collect();
+        self.type_def(&node.ident, &node.attrs, node, holds, BTreeSet::new());
         syn::visit::visit_item_union(self, node);
     }
 
     fn visit_item_type(&mut self, node: &'ast ItemType) {
         let refers = Refers::Alias(idents(node.ty.to_token_stream()));
         self.named(&node.ident, &node.attrs, node, refers);
+        let holds = paths(node.ty.to_token_stream());
+        self.type_def(&node.ident, &node.attrs, node, holds, BTreeSet::new());
         syn::visit::visit_item_type(self, node);
     }
 
     fn visit_item_use(&mut self, node: &'ast ItemUse) {
         let mut renames = Vec::new();
         use_renames(&node.tree, &mut renames);
+        if self.fn_depth == 0 {
+            let module = self.modules.join("::");
+            use_bindings(&node.tree, &mut Vec::new(), &module, &mut self.uses);
+        }
         self.record(
             None,
             &node.attrs,
@@ -678,7 +894,7 @@ impl<'ast> Visit<'ast> for Indexer<'_> {
     }
 
     fn visit_impl_item_const(&mut self, node: &'ast ImplItemConst) {
-        let refers = Refers::Value(idents(node.expr.to_token_stream()));
+        let refers = value(&node.ty, &node.expr);
         self.named(&node.ident, &node.attrs, node, refers);
         syn::visit::visit_impl_item_const(self, node);
     }
@@ -696,9 +912,10 @@ impl<'ast> Visit<'ast> for Indexer<'_> {
     }
 
     fn visit_trait_item_const(&mut self, node: &'ast TraitItemConst) {
-        let refers = node.default.as_ref().map_or(Refers::Nothing, |(_, expr)| {
-            Refers::Value(idents(expr.to_token_stream()))
-        });
+        let refers = node
+            .default
+            .as_ref()
+            .map_or(Refers::Nothing, |(_, expr)| value(&node.ty, expr));
         self.named(&node.ident, &node.attrs, node, refers);
         syn::visit::visit_trait_item_const(self, node);
     }
@@ -737,10 +954,12 @@ impl<'ast> Visit<'ast> for Indexer<'_> {
                 trait_name,
             },
         );
+        self.self_types.push(type_segments(&node.self_ty));
         self.within(segment, |this| {
             this.inner_attributes(&node.attrs);
             syn::visit::visit_item_impl(this, node);
         });
+        self.self_types.pop();
     }
 
     fn visit_item_trait(&mut self, node: &'ast ItemTrait) {
@@ -756,14 +975,17 @@ impl<'ast> Visit<'ast> for Indexer<'_> {
             Some(&node.brace_token),
             kind,
         );
+        self.self_types.push(None);
         self.within(name, |this| {
             this.inner_attributes(&node.attrs);
             syn::visit::visit_item_trait(this, node);
         });
+        self.self_types.pop();
     }
 
     fn visit_item_mod(&mut self, node: &'ast ItemMod) {
         let name = node.ident.to_string();
+        let test = node.attrs.iter().any(is_cfg_test);
         // An absolute `#[path]` is refused, as the mutation visitor refuses it.
         let path_attribute = find_path_attribute(&node.attrs).ok().flatten();
         if let Some((braces, _)) = &node.content {
@@ -782,10 +1004,12 @@ impl<'ast> Visit<'ast> for Indexer<'_> {
                 Some(braces),
                 ItemKind::Module("mod"),
             );
+            self.test_depth += usize::from(test);
             self.within(name, |this| {
                 this.inner_attributes(&node.attrs);
                 syn::visit::visit_item_mod(this, node);
             });
+            self.test_depth -= usize::from(test);
             self.modules.pop();
             self.mod_dirs.pop();
             return;
@@ -827,6 +1051,7 @@ impl<'ast> Visit<'ast> for Indexer<'_> {
             file,
             module: self.child_module(&name),
             mod_dir,
+            test: test || self.test_depth > 0 || self.reach.test,
         });
     }
 
@@ -841,7 +1066,18 @@ impl<'ast> Visit<'ast> for Indexer<'_> {
                 .map(|segment| (segment.ident.to_string(), false)),
         };
         if let Some((name, definition)) = name {
-            let kind = ItemKind::Macro(MacroItem { name, definition });
+            let tokens = node.mac.tokens.clone();
+            let (emits, head_ident) = if definition {
+                (emits(tokens), None)
+            } else {
+                (Emits::default(), head_ident(tokens))
+            };
+            let kind = ItemKind::Macro(MacroItem {
+                name,
+                definition,
+                emits,
+                head_ident,
+            });
             self.record(None, &node.attrs, node.span(), None, kind);
         }
         // `include!` reads its file relative to the file it is written in, and the
@@ -859,6 +1095,7 @@ impl<'ast> Visit<'ast> for Indexer<'_> {
                 file,
                 module,
                 mod_dir: self.mod_dir().to_owned(),
+                test: self.test_depth > 0 || self.reach.test,
             });
         }
         syn::visit::visit_item_macro(self, node);
@@ -906,6 +1143,385 @@ fn idents(tokens: TokenStream) -> BTreeSet<String> {
         }
     }
     found
+}
+
+/// Every path `tokens` hold, in groups too, as its identifier segments: `a::b::C` is
+/// `[a, b, C]`. Generics end a path, so `Vec<Point>` holds `[Vec]` and `[Point]`.
+fn paths(tokens: TokenStream) -> BTreeSet<Vec<String>> {
+    let mut found = BTreeSet::new();
+    let mut streams = vec![tokens];
+    while let Some(stream) = streams.pop() {
+        let mut path: Vec<String> = Vec::new();
+        let mut colons = 0;
+        for tree in stream {
+            match tree {
+                TokenTree::Ident(ident) => {
+                    if colons != 2 && !path.is_empty() {
+                        found.insert(std::mem::take(&mut path));
+                    }
+                    path.push(ident.to_string());
+                    colons = 0;
+                    continue;
+                }
+                TokenTree::Punct(punct) if punct.as_char() == ':' && colons < 2 => {
+                    colons += 1;
+                    continue;
+                }
+                TokenTree::Group(group) => streams.push(group.stream()),
+                TokenTree::Punct(_) | TokenTree::Literal(_) => {}
+            }
+            if !path.is_empty() {
+                found.insert(std::mem::take(&mut path));
+            }
+            colons = 0;
+        }
+        if !path.is_empty() {
+            found.insert(path);
+        }
+    }
+    found
+}
+
+/// The paths the types of `fields` hold.
+fn field_paths(fields: &syn::Fields) -> BTreeSet<Vec<String>> {
+    fields
+        .iter()
+        .flat_map(|field| paths(field.ty.to_token_stream()))
+        .collect()
+}
+
+/// A `const`'s or `static`'s initializer identifiers, and the paths of its type and
+/// initializer.
+fn value(ty: &syn::Type, expr: &syn::Expr) -> Refers {
+    let mut paths = paths(ty.to_token_stream());
+    paths.extend(self::paths(expr.to_token_stream()));
+    Refers::Value {
+        idents: idents(expr.to_token_stream()),
+        paths,
+    }
+}
+
+/// The last segment of each name in each `derive(…)` that an attribute's tokens hold,
+/// inside `cfg_attr(…)` too.
+fn derive_names(tokens: TokenStream) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut streams = vec![tokens];
+    while let Some(stream) = streams.pop() {
+        let mut after_derive = false;
+        for tree in stream {
+            match tree {
+                TokenTree::Ident(ident) if ident == "derive" => {
+                    after_derive = true;
+                    continue;
+                }
+                TokenTree::Group(group) if after_derive => {
+                    let mut last = None;
+                    for tree in group.stream() {
+                        match tree {
+                            TokenTree::Ident(ident) => last = Some(ident.to_string()),
+                            TokenTree::Punct(punct) if punct.as_char() == ',' => {
+                                names.extend(last.take());
+                            }
+                            _ => {}
+                        }
+                    }
+                    names.extend(last);
+                }
+                TokenTree::Group(group) => streams.push(group.stream()),
+                _ => {}
+            }
+            after_derive = false;
+        }
+    }
+    names
+}
+
+/// What a `use` tree under `prefix` binds in `module`: each name with the path it
+/// imports, and each glob with the path whose names it imports. `as _` binds nothing.
+fn use_bindings(
+    tree: &UseTree,
+    prefix: &mut Vec<String>,
+    module: &str,
+    bindings: &mut Vec<UseBinding>,
+) {
+    let mut bind = |path: Vec<String>, name: Option<String>| {
+        bindings.push(UseBinding {
+            module: module.to_owned(),
+            path,
+            name,
+        });
+    };
+    match tree {
+        UseTree::Path(path) => {
+            prefix.push(path.ident.to_string());
+            use_bindings(&path.tree, prefix, module, bindings);
+            prefix.pop();
+        }
+        UseTree::Name(name) if name.ident == "self" => {
+            bind(prefix.clone(), prefix.last().cloned());
+        }
+        UseTree::Name(name) => {
+            let mut path = prefix.clone();
+            path.push(name.ident.to_string());
+            bind(path, Some(name.ident.to_string()));
+        }
+        UseTree::Rename(rename) if rename.rename == "_" => {}
+        UseTree::Rename(rename) => {
+            let mut path = prefix.clone();
+            if rename.ident != "self" {
+                path.push(rename.ident.to_string());
+            }
+            bind(path, Some(rename.rename.to_string()));
+        }
+        UseTree::Glob(_) => bind(prefix.clone(), None),
+        UseTree::Group(group) => {
+            for tree in &group.items {
+                use_bindings(tree, prefix, module, bindings);
+            }
+        }
+    }
+}
+
+/// The segments of a type's path, generics dropped, through references and parentheses.
+fn type_segments(ty: &syn::Type) -> Option<Vec<String>> {
+    match ty {
+        syn::Type::Path(type_path) => Some(
+            type_path
+                .path
+                .segments
+                .iter()
+                .map(|s| s.ident.to_string())
+                .collect(),
+        ),
+        syn::Type::Reference(reference) => type_segments(&reference.elem),
+        syn::Type::Paren(paren) => type_segments(&paren.elem),
+        syn::Type::Group(group) => type_segments(&group.elem),
+        _ => None,
+    }
+}
+
+/// Whether `attr` is `#[cfg(test)]`, or a `cfg(all(…))` that requires `test`.
+fn is_cfg_test(attr: &Attribute) -> bool {
+    if !attr.path().is_ident("cfg") {
+        return false;
+    }
+    let syn::Meta::List(list) = &attr.meta else {
+        return false;
+    };
+    let tokens = list.tokens.clone().into_iter().collect::<Vec<_>>();
+    match tokens.as_slice() {
+        [TokenTree::Ident(ident)] => ident == "test",
+        [TokenTree::Ident(all), TokenTree::Group(group)] if all == "all" => group
+            .stream()
+            .into_iter()
+            .any(|tree| matches!(tree, TokenTree::Ident(ident) if ident == "test")),
+        _ => false,
+    }
+}
+
+/// The last path segments of the calls whose result type the place they are assigned to
+/// infers, as serde's deserializers' does.
+const DESERIALIZERS: &[&str] = &["from_str", "from_slice", "from_value", "from_reader"];
+
+/// Finds `x.f = d(…)` or `x.f[…] = d(…)`, where `d` is a path ending in one of
+/// [`DESERIALIZERS`] with no turbofish, perhaps followed by method calls or `?`. Nested
+/// items are not visited.
+struct FieldDeserialize(bool);
+
+impl<'ast> Visit<'ast> for FieldDeserialize {
+    fn visit_expr_assign(&mut self, node: &'ast syn::ExprAssign) {
+        let place = match &*node.left {
+            syn::Expr::Field(_) => true,
+            syn::Expr::Index(index) => matches!(&*index.expr, syn::Expr::Field(_)),
+            _ => false,
+        };
+        if place && deserializes(&node.right) {
+            self.0 = true;
+        }
+        syn::visit::visit_expr_assign(self, node);
+    }
+
+    fn visit_item(&mut self, _node: &'ast syn::Item) {}
+}
+
+/// Whether `expr` is a call to a deserializer with no turbofish, or a method call, `?`,
+/// `.await` or parentheses on one.
+fn deserializes(expr: &syn::Expr) -> bool {
+    match expr {
+        syn::Expr::MethodCall(call) => deserializes(&call.receiver),
+        syn::Expr::Try(expr) => deserializes(&expr.expr),
+        syn::Expr::Await(expr) => deserializes(&expr.base),
+        syn::Expr::Paren(expr) => deserializes(&expr.expr),
+        syn::Expr::Call(call) => match &*call.func {
+            syn::Expr::Path(path) => path.path.segments.last().is_some_and(|segment| {
+                segment.arguments.is_none()
+                    && DESERIALIZERS.iter().any(|name| segment.ident == name)
+            }),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// The derived types a `macro_rules!` body's arms emit.
+fn emits(body: TokenStream) -> Emits {
+    let tokens = body.into_iter().collect::<Vec<_>>();
+    let mut emits = Emits::default();
+    for arm in tokens.windows(4) {
+        let [
+            TokenTree::Group(matcher),
+            TokenTree::Punct(eq),
+            TokenTree::Punct(gt),
+            TokenTree::Group(transcriber),
+        ] = arm
+        else {
+            continue;
+        };
+        if eq.as_char() != '=' || gt.as_char() != '>' {
+            continue;
+        }
+        let bindable = bindable_name(matcher.stream());
+        let mut derive = false;
+        let mut emitted = Vec::new();
+        derived_items(transcriber.stream(), &mut derive, &mut emitted);
+        for name in emitted {
+            match name {
+                Emitted::Literal(name) => {
+                    emits.literal.insert(name);
+                }
+                Emitted::Metavariable(name) if bindable.as_ref() == Some(&name) => {
+                    emits.bound = true;
+                }
+                Emitted::Metavariable(_) => emits.unbound = true,
+            }
+        }
+    }
+    emits
+}
+
+/// The name a transcriber gives a struct, enum or union it emits.
+enum Emitted {
+    Literal(String),
+    Metavariable(String),
+}
+
+/// Each struct, enum or union in `stream` that follows a `#[…]` holding `derive`, in
+/// token order, groups included. `derive` is pending across groups until an item takes it.
+fn derived_items(stream: TokenStream, derive: &mut bool, emitted: &mut Vec<Emitted>) {
+    let tokens = stream.into_iter().collect::<Vec<_>>();
+    let mut i = 0;
+    while i < tokens.len() {
+        match &tokens[i] {
+            TokenTree::Punct(punct) if punct.as_char() == '#' => {
+                if let Some(TokenTree::Group(attr)) = tokens.get(i + 1)
+                    && attr.delimiter() == Delimiter::Bracket
+                {
+                    if idents(attr.stream()).contains("derive") {
+                        *derive = true;
+                    }
+                    i += 1;
+                }
+            }
+            TokenTree::Ident(keyword)
+                if *derive && (keyword == "struct" || keyword == "enum" || keyword == "union") =>
+            {
+                match (tokens.get(i + 1), tokens.get(i + 2)) {
+                    (Some(TokenTree::Ident(name)), _) => {
+                        emitted.push(Emitted::Literal(name.to_string()));
+                    }
+                    (Some(TokenTree::Punct(dollar)), Some(TokenTree::Ident(name)))
+                        if dollar.as_char() == '$' =>
+                    {
+                        emitted.push(Emitted::Metavariable(name.to_string()));
+                    }
+                    _ => {}
+                }
+                *derive = false;
+            }
+            TokenTree::Group(group) => derived_items(group.stream(), derive, emitted),
+            _ => {}
+        }
+        i += 1;
+    }
+}
+
+/// The metavariable of an arm's matcher that an invocation's head identifier binds: a
+/// `$name:ident` after nothing but `$(#[$m:meta])*` and an optional `$v:vis`.
+fn bindable_name(matcher: TokenStream) -> Option<String> {
+    let tokens = matcher.into_iter().collect::<Vec<_>>();
+    let mut i = 0;
+    if let [
+        TokenTree::Punct(dollar),
+        TokenTree::Group(group),
+        TokenTree::Punct(star),
+        ..,
+    ] = &tokens[i..]
+        && dollar.as_char() == '$'
+        && star.as_char() == '*'
+        && group.delimiter() == Delimiter::Parenthesis
+        && is_meta_attribute(group.stream())
+    {
+        i += 3;
+    }
+    if fragment(&tokens[i..], "vis").is_some() {
+        i += 4;
+    }
+    fragment(&tokens[i..], "ident")
+}
+
+/// Whether `stream` is `#[$m:meta]`.
+fn is_meta_attribute(stream: TokenStream) -> bool {
+    let tokens = stream.into_iter().collect::<Vec<_>>();
+    match tokens.as_slice() {
+        [TokenTree::Punct(hash), TokenTree::Group(attr)] => {
+            let inner = attr.stream().into_iter().collect::<Vec<_>>();
+            hash.as_char() == '#' && inner.len() == 4 && fragment(&inner, "meta").is_some()
+        }
+        _ => false,
+    }
+}
+
+/// The name of a `$name:kind` fragment at the start of `tokens`.
+fn fragment(tokens: &[TokenTree], kind: &str) -> Option<String> {
+    match tokens {
+        [
+            TokenTree::Punct(dollar),
+            TokenTree::Ident(name),
+            TokenTree::Punct(colon),
+            TokenTree::Ident(fragment_kind),
+            ..,
+        ] if dollar.as_char() == '$' && colon.as_char() == ':' && fragment_kind == kind => {
+            Some(name.to_string())
+        }
+        _ => None,
+    }
+}
+
+/// The identifier an invocation's tokens hold after their leading outer attributes, doc
+/// comments included, and a visibility.
+fn head_ident(body: TokenStream) -> Option<String> {
+    let tokens = body.into_iter().collect::<Vec<_>>();
+    let mut i = 0;
+    while let [TokenTree::Punct(hash), TokenTree::Group(attr), ..] = &tokens[i..]
+        && hash.as_char() == '#'
+        && attr.delimiter() == Delimiter::Bracket
+    {
+        i += 2;
+    }
+    if let Some(TokenTree::Ident(word)) = tokens.get(i)
+        && word == "pub"
+    {
+        i += 1;
+        if let Some(TokenTree::Group(group)) = tokens.get(i)
+            && group.delimiter() == Delimiter::Parenthesis
+        {
+            i += 1;
+        }
+    }
+    match tokens.get(i) {
+        Some(TokenTree::Ident(ident)) => Some(ident.to_string()),
+        _ => None,
+    }
 }
 
 /// Each `name as rename` of a `use` tree.

@@ -7,6 +7,7 @@ use camino::{Utf8Path, Utf8PathBuf};
 
 use super::diff::{Changes, FileChange};
 use super::tree::{Item, ItemKind, MacroItem, Refers, Tree};
+use super::typename::{self, TypeKey};
 use super::{ForeignNames, FullInput, Probed};
 
 /// What a diff marks, read at the base and at the head.
@@ -61,6 +62,8 @@ pub(crate) enum Why {
     Literal(String),
     /// A new item takes it over, by the shape given (design, Interfaces).
     Displaced(u8),
+    /// It names a type that a change to a derived type reaches, by the type-name rule.
+    Derived(String),
     /// A new impl or an added derive, as `<trait> for <type>`, can make a mutant no test
     /// reached compile, or reach it.
     NewlyViable(String),
@@ -94,12 +97,14 @@ pub(crate) fn resolve(
         probed,
         marks: BTreeSet::new(),
         resolved: BTreeSet::new(),
+        derived: BTreeSet::new(),
     };
     for change in &changes.files {
         if let Err(input) = resolver.file(change) {
             return Resolution::Unresolved(input);
         }
     }
+    resolver.derived();
     Resolution::Marked(
         resolver
             .marks
@@ -129,6 +134,9 @@ struct Resolver<'a> {
     /// Each base item, as its file, its kind and its path, or each module, as its file
     /// and its path, whose marks are made, so a change of many lines makes them once.
     resolved: BTreeSet<(Utf8PathBuf, &'static str, String)>,
+    /// T: the derived types the diff changes, at the base, which the type-name rule reads
+    /// once every line is resolved.
+    derived: BTreeSet<TypeKey>,
 }
 
 impl<'a> Resolver<'a> {
@@ -176,10 +184,16 @@ impl<'a> Resolver<'a> {
                 line,
             });
         }
+        let text = tree.line(file, line).unwrap_or_default().trim_start();
+        let unattributed = Err(FullInput::UnattributedDerive {
+            file: file.to_string(),
+            line,
+        });
         let Some(item) = tree.item_at(file, line) else {
-            let text = tree.line(file, line).unwrap_or_default().trim_start();
             return if text.is_empty() || is_comment(text) {
                 Ok(())
+            } else if text.contains("derive(") {
+                unattributed
             } else {
                 Err(FullInput::UnheldLine {
                     file: file.to_string(),
@@ -187,7 +201,24 @@ impl<'a> Resolver<'a> {
                 })
             };
         };
+        // A derive inside an invocation's tokens is on a type no parsed item holds. One in
+        // a `macro_rules!` definition is on a type rule 5 reads.
+        if text.contains("derive(")
+            && matches!(
+                &item.kind,
+                ItemKind::Verbatim
+                    | ItemKind::Macro(MacroItem {
+                        definition: false,
+                        ..
+                    })
+            )
+        {
+            return unattributed;
+        }
         match &item.kind {
+            ItemKind::Named { name, .. } if self.is_type_line(side, file, line, &item.path) => {
+                self.type_line(file, line, name, &item.path)
+            }
             ItemKind::Function { .. } | ItemKind::Named { .. } => {
                 let at_base = match side {
                     Side::Base => Some(item),
@@ -248,6 +279,132 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    /// Whether `line` of `file`, read on `side`, is in the struct, enum or union at `path`.
+    fn is_type_line(&self, side: Side, file: &Utf8Path, line: usize, path: &str) -> bool {
+        let tree = match side {
+            Side::Base => self.base,
+            Side::Head => self.head,
+        };
+        tree.type_by_path(file, path)
+            .is_some_and(|ty| ty.lines.contains(&line))
+    }
+
+    /// Resolve a changed line of the type `name` at `path` of `file`, on either side.
+    ///
+    /// A type with an attribute macro outside the companion table runs every mutant. A
+    /// derived type joins T, and each derive the head adds selects the mutants no test
+    /// reached. Any other type resolves by the named-item rule.
+    fn type_line(
+        &mut self,
+        file: &Utf8Path,
+        line: usize,
+        name: &str,
+        path: &str,
+    ) -> Result<(), FullInput> {
+        let at_base = self.base.type_by_path(file, path);
+        let at_head = self.head.type_by_path(file, path);
+        for ty in at_base.iter().chain(&at_head) {
+            if let Some(generator) = typename::unknown_generator(ty) {
+                return Err(FullInput::UnknownGenerator {
+                    file: file.to_string(),
+                    line,
+                    item: name.to_owned(),
+                    generator,
+                });
+            }
+        }
+        let derived = at_base
+            .iter()
+            .chain(&at_head)
+            .any(|ty| typename::is_derived(ty));
+        match (at_base, derived) {
+            // A type the base does not have is a new item.
+            (None, _) => Ok(()),
+            (Some(base), true) => {
+                self.derived.insert(TypeKey::of(file, base));
+                let added = at_head
+                    .iter()
+                    .flat_map(|head| head.derives.difference(&base.derives));
+                for derive in added {
+                    if let Some(package_dir) = self.base.package_of(file) {
+                        self.marks.insert((
+                            Target::NoneMutants {
+                                package_dir: package_dir.to_owned(),
+                            },
+                            Why::NewlyViable(format!("{derive} for {name}")),
+                        ));
+                    }
+                }
+                Ok(())
+            }
+            (Some(_), false) => {
+                let item = self
+                    .base
+                    .item_by_path(file, path, |kind| matches!(kind, ItemKind::Named { .. }));
+                if let Some(item) = item {
+                    self.item(file, item);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Add to T the derived types the `macro_rules!` definitions of `name` emit at
+    /// `invocation` of `file`.
+    ///
+    /// # Errors
+    ///
+    /// [`FullInput::MacroDerivedType`] for one whose name the fork can't read there: a
+    /// metavariable it can't bind, or a bindable one the invocation does not start with.
+    fn emitted_at(
+        &mut self,
+        changed: (&Utf8Path, usize),
+        file: &Utf8Path,
+        name: &str,
+        invocation: &Item,
+    ) -> Result<(), FullInput> {
+        let ItemKind::Macro(MacroItem { head_ident, .. }) = &invocation.kind else {
+            unreachable!("only an invocation emits");
+        };
+        let unreadable = || FullInput::MacroDerivedType {
+            file: changed.0.to_string(),
+            line: changed.1,
+            macro_name: name.to_owned(),
+        };
+        for emits in typename::emits_of(self.base, name) {
+            if emits.unbound {
+                return Err(unreadable());
+            }
+            let bound = match (emits.bound, head_ident) {
+                (true, Some(ident)) => Some(ident),
+                (true, None) => return Err(unreadable()),
+                (false, _) => None,
+            };
+            for emitted in emits.literal.iter().chain(bound) {
+                self.derived.insert(TypeKey {
+                    file: file.to_owned(),
+                    module: invocation.module.clone(),
+                    name: emitted.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Mark what the type-name rule reaches from T, and the functions that name each
+    /// `const` or `static` that names a T* type.
+    fn derived(&mut self) {
+        if self.derived.is_empty() {
+            return;
+        }
+        let derived = typename::derived(self.base, &self.derived);
+        self.marks.extend(derived.marks);
+        for (value, ty) in derived.values {
+            let names = self.names_from(&value, true);
+            self.mark_naming(&names, &Why::Derived(ty));
+        }
+    }
+
     /// The base item of a macro item of the head: the macro item that holds the base line
     /// of one of its lines the diff did not insert.
     fn macro_at_base(&self, file: &Utf8Path, item: &Item) -> Option<&'a Item> {
@@ -256,13 +413,16 @@ impl<'a> Resolver<'a> {
             .clone()
             .filter_map(|line| self.changes.base_line(file, line))
             .filter_map(|line| base.item_at(file, line))
-            .find(|at_base| at_base.kind == item.kind)
+            .find(|at_base| same_macro(&at_base.kind, &item.kind))
     }
 
     /// Resolve a change to a macro item of the base: a `macro_rules!` definition, or an
     /// item-position invocation.
     fn macro_item(&mut self, file: &Utf8Path, line: usize, item: &Item) -> Result<(), FullInput> {
-        let ItemKind::Macro(MacroItem { name, definition }) = &item.kind else {
+        let ItemKind::Macro(MacroItem {
+            name, definition, ..
+        }) = &item.kind
+        else {
             unreachable!("only a macro item resolves as one");
         };
         if !self
@@ -272,24 +432,22 @@ impl<'a> Resolver<'a> {
             return Ok(());
         }
         if !definition {
-            return self.invocation(file, line, name, item);
+            self.invocation(file, line, name, item)?;
+            return self.emitted_at((file, line), file, name, item);
         }
         // Its item-position invocations resolve as changed invocations. Its
         // expression-position uses are inside their callers' extents (design, Measured
         // 16), so it marks the functions that name it.
         let base = self.base;
-        let invocations = base.items().filter(|(_, invocation)| {
-            invocation.kind
-                == ItemKind::Macro(MacroItem {
-                    name: name.clone(),
-                    definition: false,
-                })
-        });
+        let invocations = base
+            .items()
+            .filter(|(_, invocation)| is_macro(&invocation.kind, name, false));
         for (invocation_file, invocation) in invocations {
             self.invocation(invocation_file, *invocation.lines.start(), name, invocation)?;
+            self.emitted_at((file, line), invocation_file, name, invocation)?;
         }
         let called = format!("{name}!");
-        self.mark_naming(&BTreeSet::from([called.clone()]), &called);
+        self.mark_naming(&BTreeSet::from([called.clone()]), &Why::Names(called));
         Ok(())
     }
 
@@ -314,12 +472,8 @@ impl<'a> Resolver<'a> {
             marked = true;
         }
         if self.probed.macro_at_definition {
-            let definition = ItemKind::Macro(MacroItem {
-                name: name.to_owned(),
-                definition: true,
-            });
             for (definition_file, item) in self.base.items() {
-                if item.kind == definition {
+                if is_macro(&item.kind, name, true) {
                     self.marks
                         .insert((lines(definition_file, item), why.clone()));
                     marked = true;
@@ -400,12 +554,12 @@ impl<'a> Resolver<'a> {
                     // the consts and statics computed from it.
                     let mut names = self.names_from(name, true);
                     names.remove(name);
-                    self.mark_naming(&names, name);
+                    self.mark_naming(&names, &Why::Names(name.clone()));
                 }
             }
             ItemKind::Named { name, refers } => {
-                let names = self.names_from(name, matches!(refers, Refers::Value(_)));
-                self.mark_naming(&names, name);
+                let names = self.names_from(name, matches!(refers, Refers::Value { .. }));
+                self.mark_naming(&names, &Why::Names(name.clone()));
             }
             ItemKind::Use { .. }
             | ItemKind::Module(_)
@@ -459,7 +613,7 @@ impl<'a> Resolver<'a> {
                     }
                     ItemKind::Named {
                         name,
-                        refers: Refers::Value(idents),
+                        refers: Refers::Value { idents, .. },
                     } if through_values && !idents.is_disjoint(&names) => {
                         names.insert(name.clone());
                     }
@@ -472,8 +626,8 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    /// Mark every base function whose tokens hold one of `names`, why `names <changed>`.
-    fn mark_naming(&mut self, names: &BTreeSet<String>, changed: &str) {
+    /// Mark every base function whose tokens hold one of `names`, with `why`.
+    fn mark_naming(&mut self, names: &BTreeSet<String>, why: &Why) {
         for (file, item) in self.base.items() {
             if let ItemKind::Function { idents, .. } = &item.kind
                 && !idents.is_disjoint(names)
@@ -483,11 +637,22 @@ impl<'a> Resolver<'a> {
                         file: file.to_owned(),
                         path: item.path.clone(),
                     },
-                    Why::Names(changed.to_owned()),
+                    why.clone(),
                 ));
             }
         }
     }
+}
+
+/// Whether `kind` is a macro item named `name`: a definition, or an invocation.
+fn is_macro(kind: &ItemKind, name: &str, definition: bool) -> bool {
+    matches!(kind, ItemKind::Macro(item) if item.name == name && item.definition == definition)
+}
+
+/// Whether two kinds are the same macro: the same name, both definitions or both
+/// invocations.
+fn same_macro(a: &ItemKind, b: &ItemKind) -> bool {
+    matches!(b, ItemKind::Macro(b) if is_macro(a, &b.name, b.definition))
 }
 
 /// A `Lines` target over the lines of `item` of `file`.
@@ -541,6 +706,7 @@ impl Why {
             Why::Macro(item) => format!("macro {item}"),
             Why::Literal(item) => format!("literal {item}"),
             Why::Displaced(shape) => format!("displaced {shape}"),
+            Why::Derived(item) => format!("derived {item}"),
             Why::NewlyViable(item) => format!("newly_viable {item}"),
         }
     }
@@ -917,5 +1083,311 @@ mod test {
         );
         let resolution = resolved(&[("src/lib.rs", base)], &[("src/lib.rs", &fresh)]);
         assert_eq!(resolution.full(), None);
+    }
+
+    const SHAPES: &str = indoc! {r#"
+        use std::sync::{Arc, LazyLock};
+        #[derive(Debug, Clone, PartialEq)]
+        pub struct Point {
+            #[serde(rename = "x_pos")]
+            pub x: i32,
+            pub y: i32,
+        }
+        impl Point {
+            pub fn is_origin(&self) -> bool { self.x == 0 && self.y == 0 }
+        }
+        pub use self::Point as Pt;
+        type Shared = Arc<Option<Point>>;
+        pub struct Path {
+            pub points: Vec<Shared>,
+        }
+        pub struct Label {
+            pub text: String,
+        }
+        pub static ORIGIN: LazyLock<Point> = LazyLock::new(|| Point { x: 0, y: 0 });
+        pub fn origin() -> Point { Point { x: 0, y: 0 } }
+        pub fn length(p: &Path) -> usize { p.points.len() }
+        pub fn first(p: &Pt) -> i32 { p.x }
+        pub fn label(l: &Label) -> usize { l.text.len() }
+        pub fn shared_x() -> i32 { ORIGIN.x }
+        #[cfg(test)]
+        mod tests {
+            #[test]
+            fn origin_is_zero() { assert_eq!(super::origin(), super::Point { x: 0, y: 0 }); }
+        }
+    "#};
+
+    #[test]
+    fn a_change_to_a_derived_type_marks_what_names_it_or_a_type_that_holds_it_aliases_included() {
+        let edits = [
+            ("pub y: i32,", "pub y: i64,"),
+            ("pub y: i32,\n", "pub y: i32,\n    pub z: i32,\n"),
+            (
+                "#[derive(Debug, Clone, PartialEq)]",
+                "#[derive(Debug, Clone)]",
+            ),
+            ("rename = \"x_pos\"", "rename = \"x\""),
+            (
+                "pub struct Point {",
+                "#[serde(deny_unknown_fields)]\npub struct Point {",
+            ),
+        ];
+        for (from, to) in edits {
+            let head = SHAPES.replacen(from, to, 1);
+            assert_ne!(head, SHAPES, "{from:?} is in SHAPES");
+            let resolution = resolved(&[("src/lib.rs", SHAPES)], &[("src/lib.rs", &head)]);
+            assert_eq!(
+                resolution.marked(),
+                set([
+                    "src/lib.rs: Point::is_origin",
+                    "src/lib.rs: first",
+                    "src/lib.rs: length",
+                    "src/lib.rs: origin",
+                    "src/lib.rs: shared_x",
+                    "src/lib.rs: tests::origin_is_zero",
+                    "src/lib.rs:19-19",
+                ]),
+                "{to:?}"
+            );
+            assert_eq!(
+                resolution.why("src/lib.rs: length"),
+                ["derived Path"],
+                "{to:?}"
+            );
+            assert_eq!(
+                resolution.why("src/lib.rs: tests::origin_is_zero"),
+                ["derived Point"],
+                "{to:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_change_to_an_entity_model_marks_what_names_its_generated_companions() {
+        let base = indoc! {r#"
+            pub mod entity {
+                use sea_orm::entity::prelude::*;
+                #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
+                #[sea_orm(table_name = "probe")]
+                pub struct Model {
+                    #[sea_orm(primary_key)]
+                    pub id: i32,
+                    pub name: String,
+                }
+            }
+            pub fn by_name() -> entity::Column { entity::Column::Name }
+            pub fn fresh() -> entity::ActiveModel { Default::default() }
+            pub fn unrelated() -> u32 { 1 }
+        "#};
+        let head = base.replace("pub name: String,", "pub name: Option<String>,");
+        let resolution = resolved(&[("src/lib.rs", base)], &[("src/lib.rs", &head)]);
+        assert_eq!(
+            resolution.marked(),
+            set(["src/lib.rs: by_name", "src/lib.rs: fresh"])
+        );
+        assert_eq!(resolution.why("src/lib.rs: fresh"), ["derived ActiveModel"]);
+    }
+
+    const EMITTED: &str = indoc! {"
+        macro_rules! fields {
+            ($($variant:ident,)*) => {
+                #[derive(Debug, Clone, Copy, PartialEq)]
+                pub enum Field { $($variant,)* }
+            };
+        }
+        fields! { Alpha, Beta, }
+        macro_rules! wire_enum {
+            ($(#[$attr:meta])* $vis:vis $name:ident { $($variant:ident,)+ }) => {
+                $(#[$attr])*
+                #[derive(Debug, Clone, Copy, PartialEq)]
+                $vis enum $name { $($variant,)+ }
+            };
+        }
+        wire_enum! {
+            /// The state of a door.
+            pub State { Open, Shut, }
+        }
+        pub fn first() -> Field { Field::Alpha }
+        pub fn open() -> State { State::Open }
+        pub fn plain() -> u32 { 1 }
+    "};
+
+    #[test]
+    fn a_change_to_a_macro_that_emits_a_derived_type_marks_what_names_the_type() {
+        let cases = [
+            // A row of an invocation whose emitted name is a literal in the definition.
+            (
+                "fields! { Alpha, Beta, }",
+                "fields! { Alpha, Beta, Gamma, }",
+                "src/lib.rs:1-6",
+                "first",
+                "derived Field",
+            ),
+            // The definition itself.
+            (
+                "pub enum Field { $($variant,)* }",
+                "pub enum Field { $($variant,)* Other, }",
+                "src/lib.rs:1-6",
+                "first",
+                "derived Field",
+            ),
+            // A row of an invocation that binds the emitted name.
+            (
+                "pub State { Open, Shut, }",
+                "pub State { Open, Shut, Ajar, }",
+                "src/lib.rs:8-14",
+                "open",
+                "derived State",
+            ),
+        ];
+        for (from, to, definition, function, why) in cases {
+            let head = EMITTED.replacen(from, to, 1);
+            assert_ne!(head, EMITTED, "{from:?} is in EMITTED");
+            let resolution = resolved_probed(
+                &[("src/lib.rs", EMITTED)],
+                &[("src/lib.rs", &head)],
+                &AT_DEFINITION,
+            );
+            let function = format!("src/lib.rs: {function}");
+            assert_eq!(
+                resolution.marked(),
+                set([definition, function.as_str()]),
+                "{to:?}"
+            );
+            assert_eq!(resolution.why(&function), [why], "{to:?}");
+        }
+    }
+
+    #[test]
+    fn a_derived_type_the_rule_cannot_compute_runs_full() {
+        let cases = [
+            (
+                "unknown_generator",
+                "#[derive(Debug)]\n#[factory::build]\npub struct Q {\n    pub a: u8,\n}\n",
+                "#[derive(Debug)]",
+                "#[derive(Debug, Clone)]",
+            ),
+            (
+                "unattributed_derive",
+                "elsewhere::declare! {\n    #[derive(Debug)]\n    pub struct R;\n}\n",
+                "#[derive(Debug)]",
+                "#[derive(Debug, Clone)]",
+            ),
+            (
+                "macro_derived_type",
+                "macro_rules! pair {\n    ($kind:ident => $name:ident) => {\n        #[derive(Debug)]\n        pub struct $name;\n    };\n}\npair! { Left => Twin }\n",
+                "Left => Twin",
+                "Right => Twin",
+            ),
+        ];
+        for (kind, base, from, to) in cases {
+            let head = base.replacen(from, to, 1);
+            assert_ne!(head, base, "{from:?}");
+            let resolution = resolved_probed(
+                &[("src/lib.rs", base)],
+                &[("src/lib.rs", &head)],
+                &AT_DEFINITION,
+            );
+            assert_eq!(resolution.full(), Some(kind), "{base}");
+        }
+    }
+
+    #[test]
+    fn a_derive_replaced_by_a_manual_impl_marks_what_names_the_type() {
+        let base = indoc! {r#"
+            #[derive(Debug)]
+            pub struct P;
+            pub fn show(p: &P) -> String { format!("{p:?}") }
+            pub fn unrelated() -> u32 { 1 }
+        "#};
+        let head = base.replace(
+            "#[derive(Debug)]\npub struct P;\n",
+            "pub struct P;\nimpl std::fmt::Debug for P {\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(\"P\") }\n}\n",
+        );
+        assert_ne!(head, base);
+        let resolution = resolved(&[("src/lib.rs", base)], &[("src/lib.rs", &head)]);
+        // The new impl of a trait for a type the base has also selects the mutants no test
+        // reached (Task 9).
+        assert_eq!(
+            resolution.marked(),
+            set(["src/lib.rs: show", "none-plan mutants in ."])
+        );
+        assert_eq!(resolution.why("src/lib.rs: show"), ["derived P"]);
+    }
+
+    #[test]
+    fn a_test_that_assigns_an_unturbofished_deserialize_into_a_field_is_marked() {
+        let base = indoc! {"
+            #[derive(Debug, Clone, PartialEq)]
+            pub struct Org {
+                pub name: String,
+            }
+            #[cfg(test)]
+            mod tests {
+                fn fixture<T: Default>() -> T { T::default() }
+                #[test]
+                fn a_parsed_org_lands_in_place() {
+                    let mut u = fixture();
+                    u.orgs[0] = serde_json::from_str(\"{}\").unwrap();
+                }
+                #[test]
+                fn unrelated() { assert_eq!(1, 1); }
+            }
+        "};
+        let head = base.replace("pub name: String,", "pub name: Option<String>,");
+        let resolution = resolved(&[("src/lib.rs", base)], &[("src/lib.rs", &head)]);
+        assert_eq!(
+            resolution.marked(),
+            set(["src/lib.rs: tests::a_parsed_org_lands_in_place"])
+        );
+        assert_eq!(
+            resolution.why("src/lib.rs: tests::a_parsed_org_lands_in_place"),
+            ["derived Org"]
+        );
+    }
+
+    #[test]
+    fn a_derived_type_marks_where_a_name_resolves_to_it_and_where_a_name_is_ambiguous() {
+        let shapes = indoc! {"
+            #[derive(Debug, Clone)]
+            pub struct Point {
+                pub x: i32,
+            }
+            #[derive(Debug, Clone)]
+            pub enum Kind {
+                Open(Point),
+                Shut,
+            }
+        "};
+        let other = "pub struct Point { pub y: i32 }\npub fn own() -> Point { Point { y: 0 } }\n";
+        let user = indoc! {"
+            use crate::other::Point;
+            use crate::shapes::Kind::*;
+            pub fn theirs() -> Point { Point { y: 1 } }
+            pub fn qualified() -> crate::shapes::Point { todo!() }
+            pub fn elsewhere() -> crate::other::Point { todo!() }
+            pub fn shut() -> bool { matches!(Shut, Shut) }
+        "};
+        // `Point` here is neither defined nor brought in, so it means every `Point`.
+        let lib = "pub mod shapes;\npub mod other;\npub mod user;\npub fn loose() -> bool { is::<Point>() }\n";
+        let base = [
+            ("src/lib.rs", lib),
+            ("src/shapes.rs", shapes),
+            ("src/other.rs", other),
+            ("src/user.rs", user),
+        ];
+        let changed = shapes.replace("pub x: i32,", "pub x: i64,");
+        let mut head = base;
+        head[1].1 = &changed;
+        let resolution = resolved(&base, &head);
+        assert_eq!(
+            resolution.marked(),
+            set([
+                "src/lib.rs: loose",
+                "src/user.rs: qualified",
+                "src/user.rs: shut",
+            ])
+        );
+        assert_eq!(resolution.why("src/user.rs: shut"), ["derived Kind"]);
     }
 }
