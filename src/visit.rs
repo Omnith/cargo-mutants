@@ -1878,6 +1878,38 @@ mod test {
         );
     }
 
+    /// An unguarded `_` beside a guarded one is still a catch-all, so the other arms
+    /// are deleted.
+    #[test]
+    fn unguarded_wildcard_beside_a_guarded_one_is_a_fallback_for_deleting_arms() {
+        let options = Options::default();
+        let mutants = mutate_source_str(
+            indoc! {"
+                fn main() {
+                    match x {
+                        X::A => {},
+                        _ if lost => {},
+                        X::B => {},
+                        _ => {},
+                    }
+                }
+            "},
+            &options,
+        )
+        .unwrap();
+        assert_eq!(
+            mutants
+                .iter()
+                .filter(|m| m.genre == Genre::MatchArm)
+                .map(|m| m.name(true))
+                .collect_vec(),
+            [
+                "src/main.rs:3:9: delete match arm X::A in main",
+                "src/main.rs:5:9: delete match arm X::B in main",
+            ]
+        );
+    }
+
     #[test]
     fn mutate_comparisons() {
         assert_eq!(
