@@ -254,6 +254,98 @@ llvm-ar llvm-as llvm-cov llvm-dis llvm-link llvm-nm llvm-objcopy llvm-objdump ll
 
 So a rule that needs the standard library's method names cannot read them on this machine today.
 
+**15. Probe (a): no derived impl is instrumented. A derived item's change runs full, and that
+fallback fires on about two thirds of merges.** The adversarial plan review built a scratch crate on
+rustc 1.100.1, with `-C instrument-coverage` added by a `RUSTC_WORKSPACE_WRAPPER` as the collector
+adds it (Measured 1). It exported with and without `-skip-expansions`. Its `src/lib.rs`, in part:
+
+```
+  3 #[derive(Debug, Clone, Default, PartialEq, Hash)]
+  4 pub struct Point {
+  9 #[derive(Debug, Default, PartialEq)]
+ 10 pub enum Mode {
+ 11     #[default]
+ 16 #[derive(Serialize, Deserialize, Debug)]
+ 17 pub struct Wire {
+ 18     #[serde(rename = "x_pos")]
+ 20     #[serde(default)]
+ 24 #[derive(thiserror::Error, Debug)]
+ 25 pub enum Failure {
+ 26     #[error("bad input: {0}")]
+ 69     fn derived_and_generated_code_runs() {   // formats, clones, hashes, round-trips and displays all four
+ 92 impl std::fmt::Debug for Manual {
+ 93     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+```
+
+Every function with a region in `lib.rs`, read from each export with the review's `regions.py`
+(name, count, `(line start, line end, kind)`). The skip and no-skip exports list the same 15
+functions. None has a region on lines 3 to 30, and no export names a second source file or a
+`Debug`, `Clone`, `Hash`, `Serialize` or `Display` function. A second build with the manual impl
+names it:
+
+```
+export-skip.json, export-noskip.json (identical function sets):
+_RNvCs5E6xY7Dtx4A_5probe3one 1 [(34, 34, 0), (36, 36, 0)]
+_RNvCs5E6xY7Dtx4A_5probe3two 1 [(34, 34, 0), (36, 36, 0)]
+_RNvCs5E6xY7Dtx4A_5probe10uses_check 1 [(53, 53, 0), (54, 54, 0), (55, 55, 0), (56, 56, 0)]
+_RNvNtCs5E6xY7Dtx4A_5probe5testss_31derived_and_generated_code_runs 1 [(69, 69, 0), (70, 70, 0), (71, 71, 0), (72, 72, 0), (73, 73, 0), (74, 74, 0), (75, 75, 0), (76, 76, 0), (77, 77, 0), (78, 78, 0), (79, 79, 0), (80, 80, 0)]
+derive-like: []
+export2.json:
+_RNvXCs5E6xY7Dtx4A_5probeNtB2_6ManualNtNtCsaHfKWZq67oM_4core3fmt5Debug3fmt 1 [(93, 93, 0), (94, 94, 0), (95, 95, 0)]
+```
+
+So neither reading of probe (a) passes. No extent overlaps a derive or helper attribute line, and
+none covers a field or variant line. The standard derives, `serde` and `thiserror` were measured.
+`sea-orm` and `utoipa` were not. A derive the probe did not measure runs full anyway (Part 1).
+
+**The cost.** `derived_field_rate.py` reads rbp's last 120 merges, the population of rbp's
+Measured 25. It counts the merges whose first-parent diff touches a struct or enum that carries a
+derive at the base. It is kept with rbp's notes, outside both repositories:
+
+```
+$ cd jast-platform && python3 -I $NOTES/scripts/derived_field_rate.py $NOTES/caller-rule-2026-12-01/targets.json.merges
+old       34 of 120   28.3%  derive or helper attribute line, rbp Measured 25 method (--no-renames, regex)
+attr      34 of 120   28.3%  derive-list or helper-attribute line on a derived item
+field     43 of 120   35.8%  field or variant code line on a derived item
+union     53 of 120   44.2%  UNION attr or field (base-side lines only)
+field+    77 of 120   64.2%  field or variant line, pure insertions inside the body included
+union+    81 of 120   67.5%  UNION attr or field+ (the fork rule: inserted lines resolve at H)
+
+union+ merges per package directory:
+  apps/backend-core                  69 of 120   57.5%
+  apps/yunyun                        13 of 120   10.8%
+  packages/jast-format                6 of 120    5.0%
+```
+
+`union+` is the rate this fork's rule fires at. Part 2 resolves an inserted head line at H, so a
+field added to a derived struct is a field change, and an added field changes a derived impl as an
+edited one does. 103 of the 120 merges change a `.rs` file in `backend-core`. 69 of those 103 touch
+a derived item there. The `old` row re-derives rbp's 34 of 120 by that entry's own method.
+
+**16. Probe (b): `macro_rules!` regions land in the definition for an item, and at the call site
+for an expression.** The same crate and exports. Lines 32 to 56:
+
+```
+ 32 macro_rules! getter {
+ 34         pub fn $name() -> u32 {
+ 35             $value
+ 36         }
+ 40 getter!(one, 1);
+ 41 getter!(two, 2);
+ 43 macro_rules! check {
+ 45         assert!($x > 0)
+ 53 pub fn uses_check(n: u32) -> u32 {
+ 54     check!(n);
+```
+
+`one` and `two` each have regions on lines 34 and 36, inside the definition, and none on their
+invocations at 40 and 41. The two functions share one extent.
+Line 35, which holds the invocation's argument, has no region. `uses_check` has a region on line
+54, the call site of `check!`. The definition's line 45 has none. So a function an item-position
+invocation generates is found by the definition's extent, not by the invocation's. An
+expression-position invocation lies inside its caller's extent. A changed definition reaches it
+only through a rule that reads the caller's tokens, because no extent overlaps the definition.
+
 ### rbp's citations of this fork at `16fb08b`
 
 Every other citation in rbp's design resolves at `16fb08b`. These do not:
@@ -474,10 +566,22 @@ gate times, run in its item against the pinned rev.
    (Part 1). The check no longer guards a selection. The map holds no file hash for it to
    compare. **Recommendation:** drop the check from rbp decision 9. Keep the commit in the
    asset name, which the consumer already writes.
-3. **A field change on a derived item when probe (a) finds no derived coverage at all.** Then a
-   changed field or variant line on any item with a derive runs full. Most structs derive `Debug`,
-   so this rate is above rbp's 28%. **Recommendation:** accept it for this item. Measure the rate
-   from the scoped gate's own `scope` records before designing anything narrower.
+3. **A change to a derived item runs full on about two thirds of merges.** Probe (a) found no
+   derived coverage at all (Measured 15). So a changed derive, helper attribute, field or variant
+   on a derived item runs full. That fires on 81 of rbp's last 120 merges, and on 69 of the 103
+   that change `backend-core`. **This question said the rate was above 28% and recommended
+   accepting it unmeasured. The first half was right. The second was wrong:** at this rate the
+   scoped gate runs full on most pull requests, which changes the item's value. Kane decides.
+
+   | Option | Cost |
+   |---|---|
+   | Accept the full fallback | the scoped run helps on about one merge in three |
+   | A type-name rule: a change to derived `T` marks every function whose tokens name `T`, and the tests that executed them at C | unmeasured. It misses a derived impl reached without naming `T`: an inferred binding, a generic, a `?` conversion |
+   | Stop the item | the gate stays a full run on every pull request |
+
+   **Recommendation:** measure the type-name rule's selection over rbp's 25 `core` replays before
+   choosing. The replay scripts exist. The full fallback removes about two thirds of the item's
+   reach.
 4. **Step (d)'s configuration key.** If its probe passes, the dependency cache needs a place on
    disk that outlives a run. That is a new key, and the design adds none today.
    **Recommendation:** decide after the probe, with the probe's output in front of you.
