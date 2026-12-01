@@ -2774,7 +2774,7 @@ git commit -m 'Mark the callers a resolved path or a unique method name names' -
 
 **Files:** create `src/scope/displace.rs`. Modify `src/scope/resolve.rs`.
 
-- [ ] **Step 1: write the failing tests** in `resolve.rs`'s `mod test`.
+- [x] **Step 1: write the failing tests** in `resolve.rs`'s `mod test`.
 
 ```rust
 #[test]
@@ -2901,11 +2901,11 @@ fn a_new_item_under_a_foreign_glob_marks_the_functions_of_its_module_that_name_i
 }
 ```
 
-- [ ] **Step 2: watch them fail.** Filter `test(/scope::resolve::a_new_/)`. Expected: 6 match.
+- [x] **Step 2: watch them fail.** Filter `test(/scope::resolve::a_new_/)`. Expected: 6 match.
   The 4 new ones fail. Task 8's `a_new_function_or_comment…` and Task 9's `a_new_drop_impl…`
   pass.
 
-- [ ] **Step 3: implement** in `displace.rs`, called by `resolve` for each item the head has and
+- [x] **Step 3: implement** in `displace.rs`, called by `resolve` for each item the head has and
   the base lacks. Doc comment, verbatim:
 
 ```rust
@@ -2928,9 +2928,35 @@ fn a_new_item_under_a_foreign_glob_marks_the_functions_of_its_module_that_name_i
 
 The design's fourth shape, a derive replaced by a manual impl, is Task 10's last test.
 
-- [ ] **Step 4: watch them pass.** Filter `test(/scope::resolve::/)`. Expected: 23 passed.
+**Departures, Batch E, Task 12.** RED: the filter matched 7. The 4 new tests and the added one
+failed against Task 11's resolver. Task 8's `a_new_function_or_comment…` and Task 9's
+`a_new_drop_impl…` passed.
 
-- [ ] **Step 5: commit.**
+| Test | RED |
+|---|---|
+| `a_new_override_of_a_workspace_trait_default_is_shape_one` | `resolve.rs:1494`, `left: {}`, `right: {"src/lib.rs: Shape::sides"}` |
+| `a_new_inherent_method_named_like_a_trait_method_is_shape_two` | `resolve.rs:1523`, `left: {}`, `right: {"src/lib.rs: <Cup as Named>::name"}` |
+| `a_new_item_that_shadows_a_glob_import_is_shape_three` | `resolve.rs:1551`, `left: {}`, `right: {"src/lib.rs: a::helper"}` |
+| `a_new_item_under_a_foreign_glob_marks_the_functions_of_its_module_that_name_it` | `resolve.rs:1597`, `left: {}`, `right: {"src/lib.rs: b::g"}` |
+| `a_new_impl_block_displaces_as_a_new_method_in_an_existing_block_does`, added | `resolve.rs:1619`, `left: {}`, `right: {"src/lib.rs: <Cup as Named>::name"}` |
+
+| Departure | Why |
+|---|---|
+| An added test, `a_new_impl_block_displaces_as_a_new_method_in_an_existing_block_does`. A new inherent impl block whose method is named like a trait method of the type is shape 2. A new `impl Trait for T` block that overrides a workspace default is shape 1, beside Task 9's `newly_viable` | Task 9 recorded that a new inherent impl marks nothing. The plan's shape tests add a method to a block the base has. The test's RED shows the new block marked nothing |
+| Shape 3 has no new-impl-block case | it is about module-level items, not impls |
+| Shapes 1 and 2 run for every new function in an impl, whether its block is new or not. Shape 1 then also marks a default for a type that had no impl of the trait | no call could reach that default on the type, so the mark costs selection time only |
+| `paths.rs` gains `Scope::through_globs` and `Globbed`: what a module's glob `use` items bring in as one name, and whether a glob of a path the tree does not hold may bring it in | shape 3 resolves through globs only. `resolve` also takes a same-file definition in another module, which no glob imports |
+| A glob re-exported from outside the workspace, such as `pub use serde_json::*` in a workspace module that another module globs, is not seen as foreign. That name resolves to nothing, so it marks nothing | `in_module` follows a re-export glob only into the tree. An under-mark of shape 3, not a wrong mark |
+| `Displacement` indexes the base once per resolution, on the first new item. Its definitions are free functions and module-level named items, with each enum's variants | a new file of many items builds one index, not one per item |
+| A new struct, enum, union or `type` alias goes through shape 3 from `type_line` | `type_line` handles a type's lines before the named-item arm, so a new type never reached it |
+| A trait is a named item with no `TypeDef` at the trait's path. A trait's default is a function whose self type is `None` under that path | `ItemKind` has no trait kind |
+| `Item::is_module_level` in `tree.rs`, which `is_free_function` now calls | shape 3 and the caller rule read the same test. The commit includes `tree.rs` and `mod.rs` |
+
+- [x] **Step 4: watch them pass.** Filter `test(/scope::resolve::/)`. Expected: 23 passed. Batch E:
+  27 passed, with the added tests of Batches C, D and E. The `scope::` filter and the coverage
+  map's tests: 45 passed.
+
+- [x] **Step 5: commit.**
 
 ```
 cargo fmt --all && cargo clippy --all-targets --all-features -- -D warnings

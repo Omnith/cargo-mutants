@@ -245,16 +245,19 @@ impl Item {
     /// Whether the item is a function at its module's level: not in an `impl` or a
     /// trait, and not nested in another function.
     pub(crate) fn is_free_function(&self) -> bool {
-        let ItemKind::Function { name, .. } = &self.kind else {
-            return false;
-        };
+        matches!(&self.kind, ItemKind::Function { name, .. } if self.is_module_level(name))
+    }
+
+    /// Whether the item, named `name`, is at its module's level: its path is its module's
+    /// and its name.
+    pub(crate) fn is_module_level(&self, name: &str) -> bool {
         if self.module.is_empty() {
-            self.path == *name
+            self.path == name
         } else {
             self.path
                 .strip_prefix(self.module.as_str())
                 .and_then(|rest| rest.strip_prefix("::"))
-                == Some(name.as_str())
+                == Some(name)
         }
     }
 

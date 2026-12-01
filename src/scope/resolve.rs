@@ -7,6 +7,7 @@ use camino::{Utf8Path, Utf8PathBuf};
 
 use super::callers;
 use super::diff::{Changes, FileChange};
+use super::displace::Displacement;
 use super::tree::{Item, ItemKind, MacroItem, Refers, Tree};
 use super::typename::{self, TypeKey};
 use super::{ForeignNames, FullInput, Probed};
@@ -98,6 +99,7 @@ pub(crate) fn resolve(
         marks: BTreeSet::new(),
         resolved: BTreeSet::new(),
         derived: BTreeSet::new(),
+        displacement: None,
     };
     for change in &changes.files {
         if let Err(input) = resolver.file(change) {
@@ -146,6 +148,8 @@ struct Resolver<'a> {
     /// T: the derived types the diff changes, at the base, which the type-name rule reads
     /// once every line is resolved.
     derived: BTreeSet<TypeKey>,
+    /// The base indexed for the displacement shapes, once a new item needs it.
+    displacement: Option<Displacement<'a>>,
 }
 
 impl<'a> Resolver<'a> {
@@ -236,8 +240,9 @@ impl<'a> Resolver<'a> {
                     }),
                 };
                 // An item path the base does not have is a new item.
-                if let Some(at_base) = at_base {
-                    self.item(file, at_base);
+                match at_base {
+                    Some(at_base) => self.item(file, at_base),
+                    None => self.displace(file, item),
                 }
                 Ok(())
             }
@@ -328,7 +333,15 @@ impl<'a> Resolver<'a> {
             .any(|ty| typename::is_derived(ty));
         match (at_base, derived) {
             // A type the base does not have is a new item.
-            (None, _) => Ok(()),
+            (None, _) => {
+                let item = self
+                    .head
+                    .item_by_path(file, path, |kind| matches!(kind, ItemKind::Named { .. }));
+                if let Some(item) = item {
+                    self.displace(file, item);
+                }
+                Ok(())
+            }
             (Some(base), true) => {
                 self.derived.insert(TypeKey::of(file, base));
                 let added = at_head
@@ -535,6 +548,22 @@ impl<'a> Resolver<'a> {
             ));
         }
         Ok(())
+    }
+
+    /// Mark what `item`, new at the head, takes over by the displacement shapes.
+    fn displace(&mut self, file: &Utf8Path, item: &Item) {
+        if !self
+            .resolved
+            .insert((file.to_owned(), "new", item.path.clone()))
+        {
+            return;
+        }
+        let base = self.base;
+        let marks = self
+            .displacement
+            .get_or_insert_with(|| Displacement::new(base))
+            .displaced(file, item);
+        self.marks.extend(marks);
     }
 
     /// Mark what a change to `item` of the base reaches.
@@ -1473,5 +1502,168 @@ mod test {
             resolution.why("src/lib.rs: Gauge::twice"),
             ["calls src/lib.rs: Gauge::level"]
         );
+    }
+
+    #[test]
+    fn a_new_override_of_a_workspace_trait_default_is_shape_one() {
+        let base = indoc! {"
+            pub trait Shape {
+                fn sides(&self) -> u32 { 0 }
+            }
+            pub struct Blob;
+            impl Shape for Blob {
+            }
+            pub fn count(s: &dyn Shape) -> u32 { s.sides() }
+        "};
+        let head = base.replace(
+            "impl Shape for Blob {\n",
+            "impl Shape for Blob {\n    fn sides(&self) -> u32 { 1 }\n",
+        );
+        let resolution = resolved(&[("src/lib.rs", base)], &[("src/lib.rs", &head)]);
+        assert_eq!(resolution.marked(), set(["src/lib.rs: Shape::sides"]));
+        assert_eq!(resolution.why("src/lib.rs: Shape::sides"), ["displaced 1"]);
+    }
+
+    #[test]
+    fn a_new_inherent_method_named_like_a_trait_method_is_shape_two() {
+        let base = indoc! {r#"
+            pub trait Named {
+                fn name(&self) -> String { "thing".to_owned() }
+            }
+            pub struct Cup;
+            impl Named for Cup {
+                fn name(&self) -> String { "cup".to_owned() }
+            }
+            pub struct Pot;
+            impl Named for Pot {
+            }
+            impl Cup {
+            }
+            impl Pot {
+            }
+        "#};
+        let inherent = |ty: &str| {
+            base.replace(
+                &format!("impl {ty} {{\n"),
+                &format!(
+                    "impl {ty} {{\n    pub fn name(&self) -> String {{ \"new\".to_owned() }}\n"
+                ),
+            )
+        };
+        let cup = resolved(&[("src/lib.rs", base)], &[("src/lib.rs", &inherent("Cup"))]);
+        assert_eq!(cup.marked(), set(["src/lib.rs: <Cup as Named>::name"]));
+        let pot = resolved(&[("src/lib.rs", base)], &[("src/lib.rs", &inherent("Pot"))]);
+        assert_eq!(pot.marked(), set(["src/lib.rs: Named::name"]));
+        assert_eq!(pot.why("src/lib.rs: Named::name"), ["displaced 2"]);
+    }
+
+    #[test]
+    fn a_new_item_that_shadows_a_glob_import_is_shape_three() {
+        let base = indoc! {"
+            pub mod a {
+                pub fn helper() -> u32 { 1 }
+            }
+            pub mod b {
+                use super::a::*;
+                pub fn g() -> u32 { helper() }
+            }
+            pub fn top() -> u32 { 2 }
+            #[cfg(test)]
+            mod tests {
+                use super::*;
+                #[test]
+                fn t() { assert_eq!(top(), 2); }
+            }
+        "};
+        let in_b = base.replace(
+            "    use super::a::*;\n",
+            "    use super::a::*;\n    fn helper() -> u32 { 3 }\n",
+        );
+        assert_eq!(
+            resolved(&[("src/lib.rs", base)], &[("src/lib.rs", &in_b)]).marked(),
+            set(["src/lib.rs: a::helper"])
+        );
+        let in_tests = base.replace(
+            "    use super::*;\n",
+            "    use super::*;\n    fn top() -> u32 { 4 }\n",
+        );
+        let resolution = resolved(&[("src/lib.rs", base)], &[("src/lib.rs", &in_tests)]);
+        assert_eq!(resolution.marked(), set(["src/lib.rs: top"]));
+        assert_eq!(resolution.why("src/lib.rs: top"), ["displaced 3"]);
+        // A shadowed const has no coverage, so the mark is what names it in that module.
+        let consts = indoc! {"
+            pub mod a {
+                pub const SIZE: u32 = 1;
+            }
+            pub mod b {
+                use super::a::*;
+                pub fn size() -> u32 { SIZE }
+                pub fn other() -> u32 { 2 }
+            }
+        "};
+        let shadowed = consts.replace(
+            "    use super::a::*;\n",
+            "    use super::a::*;\n    const SIZE: u32 = 5;\n",
+        );
+        assert_ne!(shadowed, consts);
+        let resolution = resolved(&[("src/lib.rs", consts)], &[("src/lib.rs", &shadowed)]);
+        assert_eq!(resolution.marked(), set(["src/lib.rs: b::size"]));
+        assert_eq!(resolution.why("src/lib.rs: b::size"), ["displaced 3"]);
+    }
+
+    #[test]
+    fn a_new_item_under_a_foreign_glob_marks_the_functions_of_its_module_that_name_it() {
+        let base = indoc! {"
+            pub mod b {
+                use serde_json::*;
+                pub fn g() -> String { to_string(&1).unwrap() }
+                pub fn h() -> u32 { 3 }
+            }
+        "};
+        let head = base.replace(
+            "    use serde_json::*;\n",
+            "    use serde_json::*;\n    fn to_string(_: &u32) -> Result<String> { Ok(String::new()) }\n",
+        );
+        let resolution = resolved(&[("src/lib.rs", base)], &[("src/lib.rs", &head)]);
+        assert_eq!(resolution.marked(), set(["src/lib.rs: b::g"]));
+        assert_eq!(resolution.why("src/lib.rs: b::g"), ["displaced 3"]);
+    }
+
+    #[test]
+    fn a_new_impl_block_displaces_as_a_new_method_in_an_existing_block_does() {
+        let base = indoc! {r#"
+            pub trait Named {
+                fn name(&self) -> String { "thing".to_owned() }
+            }
+            pub struct Cup;
+            impl Named for Cup {
+                fn name(&self) -> String { "cup".to_owned() }
+            }
+            pub struct Blob;
+            pub fn label(n: &dyn Named) -> String { n.name() }
+        "#};
+        // Shape 2: an inherent impl that the base does not have.
+        let inherent = format!(
+            "{base}impl Cup {{\n    pub fn name(&self) -> String {{ \"new\".to_owned() }}\n}}\n"
+        );
+        let resolution = resolved(&[("src/lib.rs", base)], &[("src/lib.rs", &inherent)]);
+        assert_eq!(
+            resolution.marked(),
+            set(["src/lib.rs: <Cup as Named>::name"])
+        );
+        assert_eq!(
+            resolution.why("src/lib.rs: <Cup as Named>::name"),
+            ["displaced 2"]
+        );
+        // Shape 1: a trait impl that the base does not have, which overrides the default.
+        let overriding = format!(
+            "{base}impl Named for Blob {{\n    fn name(&self) -> String {{ \"blob\".to_owned() }}\n}}\n"
+        );
+        let resolution = resolved(&[("src/lib.rs", base)], &[("src/lib.rs", &overriding)]);
+        assert_eq!(
+            resolution.marked(),
+            set(["src/lib.rs: Named::name", "none-plan mutants in ."])
+        );
+        assert_eq!(resolution.why("src/lib.rs: Named::name"), ["displaced 1"]);
     }
 }

@@ -10,6 +10,7 @@
 
 pub(crate) mod callers;
 pub(crate) mod diff;
+pub(crate) mod displace;
 pub(crate) mod foreign;
 pub(crate) mod lines;
 pub(crate) mod paths;

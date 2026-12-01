@@ -36,6 +36,15 @@ pub(crate) enum Resolved {
     Ambiguous(BTreeSet<usize>),
 }
 
+/// What the glob `use` items of a module bring in as one name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Globbed {
+    /// The definitions, by their index in [`Scope::defs`].
+    pub defs: BTreeSet<usize>,
+    /// A glob of a path outside the tree may bring the name in.
+    pub foreign: bool,
+}
+
 /// A module, as its package directory and its path within its crate.
 type Module = (Utf8PathBuf, Vec<String>);
 
@@ -123,6 +132,29 @@ impl<'t> Scope<'t> {
             }
         }
         found
+    }
+
+    /// What the glob `use` items of `module` in `file` bring in as `name`: the
+    /// definitions a glob of the tree's names, and whether a glob of a path the tree does
+    /// not hold, whose names `syn` can't list, may bring it in too.
+    pub(crate) fn through_globs(&self, file: &Utf8Path, module: &str, name: &str) -> Globbed {
+        let mut globbed = Globbed::default();
+        let globs = self
+            .tree
+            .uses(file)
+            .iter()
+            .filter(|binding| binding.module == module && binding.name.is_none());
+        for binding in globs {
+            match self.qualifier(file, &binding.module, &binding.path) {
+                Qualifier::Unknown => globbed.foreign = true,
+                Qualifier::Module(_) | Qualifier::Type => {
+                    globbed
+                        .defs
+                        .extend(self.through_binding(file, binding, name, 0));
+                }
+            }
+        }
+        globbed
     }
 
     fn resolve_at(&self, file: &Utf8Path, module: &str, path: &[String], depth: usize) -> Resolved {
