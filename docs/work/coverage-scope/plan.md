@@ -122,7 +122,6 @@ already shows is not this item's. Say so in the report rather than fixing it.
 | `src/schemata/coverage/collect.rs` | step (c): collect only the tests it is given |
 | `src/schemata/mod.rs`, `src/schemata/run.rs` | write the map. Killers. `scope` in the report. Front-half steps (a) and (b) |
 | `src/process.rs`, `src/output.rs`, `src/outcome.rs`, `src/cargo.rs` | the stopping test reaches `PhaseResult::failed_test` |
-| `src/in_diff.rs` | `check_diff_new_text_matches` becomes `pub(crate)` |
 | `src/span.rs` | `Span` and `LineColumn` derive `Deserialize` |
 | `src/scope/mod.rs` | new. `Reason`, `Because`, `FullInput`, `Probed`, `PROBED`, `Packages`, and the entry point for `main.rs` |
 | `src/scope/diff.rs` | new. `Changes`, `FileChange` |
@@ -170,11 +169,32 @@ for name in len write push; do
 done
 ```
 
-It passes when each count is above 0. When the library is absent, record that. Absent is the
-behaviour Task 11's second test covers, and `jast-platform` runs Step 2 again once it has
-installed the component.
+- [ ] **Step 3: measure the share of method names the caller rule can resolve**, in a consumer
+  package the orchestrator names, such as `jast-platform`'s `apps/backend-core/src`. A name counts
+  when the package defines it once and `std` does not define it:
 
-- [ ] **Step 3: record design Measured 18** in `design.md` → `## Measured`, dated, with the
+```
+python3 -I - "$(rustc --print sysroot)/lib/rustlib/src/rust/library" <consumer package src> <<'EOF'
+import collections, pathlib, re, sys
+FN = re.compile(r'\bfn\s+([A-Za-z_][A-Za-z0-9_]*)')
+def names(root):
+    found = collections.Counter()
+    for path in pathlib.Path(root).rglob('*.rs'):
+        found.update(FN.findall(path.read_text(errors='ignore')))
+    return found
+std, package = set(names(sys.argv[1])), names(sys.argv[2])
+once = [name for name, count in package.items() if count == 1]
+print(len([name for name in once if name not in std]), 'of', len(package), 'names: defined once, not in std')
+EOF
+```
+
+The probe passes when Step 2's three counts are above 0 and Step 3 prints its ratio. When the
+library is absent, record that. Absent is the behaviour Task 11's second test covers, and
+`jast-platform` runs Steps 2 and 3 again once it has installed the component. **This task proved
+only that the directory exists and that three names are in it.** The ratio says how much of the
+caller rule the component buys.
+
+- [ ] **Step 4: record design Measured 18** in `design.md` → `## Measured`, dated, with the
   commands and their output, then commit:
 
 ```
@@ -201,8 +221,8 @@ git commit -m 'Record the rust-src probe' -- docs/work/coverage-scope/design.md
 ```
 
 ```rust
-/// The map version this cargo-mutants writes and reads. A change to any field of the
-/// map's types bumps it.
+/// The map version this cargo-mutants writes. A change to any field of the map's types
+/// bumps it. A reader runs every mutant on a map of another version.
 pub(crate) const MAP_VERSION: u32 = 1;
 
 /// The map's file name in `mutants.out`.
@@ -216,9 +236,12 @@ pub(crate) struct CoverageMap {
     pub cargo_mutants_version: String,
     /// The commit cargo-mutants was built from, if its source had `.git`.
     pub cargo_mutants_commit: Option<String>,
-    /// The arguments that shape the mutants and the tests, one form each (see
-    /// [`shaping_arguments`]).
+    /// The arguments that shape the mutants and the tests, one form each, package
+    /// selection excluded (see [`shaping_arguments`]).
     pub arguments: Vec<String>,
+    /// The names of the packages the run resolved, sorted. Two spellings of one package
+    /// set compare equal.
+    pub packages: Vec<String>,
     /// FNV-1a 64 of the configuration file the run loaded, as 16 hex digits.
     pub config_hash: Option<String>,
     pub machine: Machine,
@@ -348,7 +371,8 @@ pub(crate) enum MapPlan {
 pub(crate) enum MapError {
     Read(String),
     Json(String),
-    Version { found: u64, expected: u32 },
+    /// The map has no numeric `version`, so nothing says how to read it.
+    NoVersion,
 }
 
 /// What reading a map found.
@@ -356,14 +380,18 @@ pub(crate) enum MapError {
 pub(crate) enum MapRead {
     /// A map that this cargo-mutants version wrote.
     Map(CoverageMap),
-    /// A map that another cargo-mutants version wrote. Its other fields are not read,
-    /// because they may not parse. A scoped run on it runs every mutant.
-    OtherVersion { cargo_mutants_version: String },
+    /// A map of another map version, or one that another cargo-mutants version wrote.
+    /// Its other fields are not read, because they may not parse. A scoped run on it runs
+    /// every mutant (`version_differs`).
+    OtherVersion {
+        version: u64,
+        cargo_mutants_version: Option<String>,
+    },
 }
 ```
 
-`MapError` implements `Display`. The `Version` message names both versions, as
-`coverage map version {found} can't be read: this cargo-mutants reads version {expected}`.
+`MapError` implements `Display`. The `NoVersion` message is
+`coverage map has no numeric version, so it can't be read`.
 
 ```rust
 /// FNV-1a 64 of `bytes`.
@@ -380,8 +408,9 @@ pub(crate) fn line_hashes(text: &str) -> Vec<String>
 ```
 
 ```rust
-/// Read a map. Its `version` and `cargo_mutants_version` are read first: another map
-/// version is refused, and another cargo-mutants version is returned unread.
+/// Read a map. Its `version` and `cargo_mutants_version` are read first, and a map where
+/// either differs from this build's is returned unread. Only unreadable JSON or a missing
+/// `version` is an error.
 pub(crate) fn read_map(path: &Utf8Path) -> Result<MapRead, MapError>
 ```
 
@@ -445,40 +474,37 @@ fn read_map_reads_a_map_that_write_map_wrote() {
 }
 
 #[test]
-fn read_map_leaves_a_map_of_another_cargo_mutants_version_unread() {
+fn read_map_leaves_a_map_of_another_map_or_cargo_mutants_version_unread() {
     let dir = tempfile::tempdir().unwrap();
     let path = Utf8Path::from_path(dir.path()).unwrap().join(COVERAGE_JSON);
-    std::fs::write(
-        &path,
-        r#"{"version": 1, "cargo_mutants_version": "0.0.0-other", "shape": "unknown"}"#,
-    )
-    .unwrap();
-    assert_eq!(
-        read_map(&path).unwrap(),
-        MapRead::OtherVersion {
-            cargo_mutants_version: "0.0.0-other".to_owned()
-        }
-    );
+    let cases = [
+        (
+            r#"{"version": 2, "shape": "unknown"}"#,
+            MapRead::OtherVersion {
+                version: 2,
+                cargo_mutants_version: None,
+            },
+        ),
+        (
+            r#"{"version": 1, "cargo_mutants_version": "0.0.0-other", "shape": "unknown"}"#,
+            MapRead::OtherVersion {
+                version: 1,
+                cargo_mutants_version: Some("0.0.0-other".to_owned()),
+            },
+        ),
+    ];
+    for (json, expected) in cases {
+        std::fs::write(&path, json).unwrap();
+        assert_eq!(read_map(&path).unwrap(), expected, "{json}");
+    }
 }
 
 #[test]
-fn read_map_refuses_another_version_and_names_both() {
+fn read_map_refuses_only_a_map_with_no_version() {
     let dir = tempfile::tempdir().unwrap();
     let path = Utf8Path::from_path(dir.path()).unwrap().join(COVERAGE_JSON);
-    std::fs::write(&path, r#"{"version": 2, "shape": "unknown"}"#).unwrap();
-    let err = read_map(&path).unwrap_err();
-    assert_eq!(
-        err,
-        MapError::Version {
-            found: 2,
-            expected: MAP_VERSION
-        }
-    );
-    let message = err.to_string();
-    assert!(
-        message.contains("version 2") && message.contains("version 1"),
-        "{message}"
-    );
+    std::fs::write(&path, r#"{"cargo_mutants_version": "27.1.0"}"#).unwrap();
+    assert_eq!(read_map(&path).unwrap_err(), MapError::NoVersion);
 }
 
 /// The `mutants` subcommand's matches for `argv`, parsed as `main` parses them.
@@ -503,8 +529,8 @@ fn shaping_arguments_ignore_the_binary_path_and_the_spelling_and_keep_what_shape
     let respelled_with_droppable_flags = shaping(&[
         "/home/ci/.cargo/bin/cargo-mutants", "mutants", "--package=app", "--features=f",
         "--test-workspace", "true", "-j2", "--output", "out", "--in-diff", "d.diff",
-        "--base-coverage", "m.json", "--no-shuffle", "-vV", "--timeout=500", "--list",
-        "--json", "--test-selection=coverage", "--", "--include-ignored",
+        "--no-shuffle", "-vV", "--timeout=500", "--list", "--json",
+        "--test-selection=coverage", "--", "--include-ignored",
     ]);
     assert_eq!(respelled_with_droppable_flags, base);
     let other_features = ["cargo-mutants", "mutants", "-p", "app", "--features", "g",
@@ -519,9 +545,12 @@ fn shaping_arguments_ignore_the_binary_path_and_the_spelling_and_keep_what_shape
 }
 ```
 
-The round-trip test is the presence half of the refusal test: without it, a `read_map` that
-refuses everything passes. The shaping test asserts properties, not a format: two spellings are
-equal, and a change to a shaping argument is not.
+The round-trip test is the presence half of the other two: without it, a `read_map` that
+returns `OtherVersion` or refuses for every map passes. The shaping test asserts properties, not a
+format: two spellings are equal, and a change to a shaping argument is not. It leaves out
+`--base-coverage`, which `Args` does not have until Task 15. **It passed `--base-coverage` here
+until the plan review. That was wrong:** clap refuses the unknown flag, so the test panicked and
+Batch A's count could not hold. Task 15 adds the flag to this test.
 
 - [ ] **Step 3: watch them fail.** `cargo nextest run --all-features -E 'test(/coverage::map::/)'`.
   Expected: they do not compile, on the missing functions. Expected count once they compile: 6.
@@ -531,15 +560,15 @@ equal, and a change to a shaping argument is not.
     `0x100000001b3`. Name both constants with a comment that cites the FNV specification. Not
     `std::hash`: its output is not stable across Rust versions.
   - `line_hashes`: `str::lines`, which strips `\n` and `\r\n`.
-  - `read_map`: read the file, parse it as `serde_json::Value`, check `version` first. A missing
-    or non-numeric `version` is `Version { found: 0, … }`. Then read `cargo_mutants_version`
-    from the value. One that differs from this build's gives `OtherVersion`, unread. Only then
-    deserialize.
+  - `read_map`: read the file, parse it as `serde_json::Value`, read `version` first. A missing
+    or non-numeric `version` is `NoVersion`. Then read `cargo_mutants_version` from the value.
+    When either differs from this build's, return `OtherVersion`, unread. Only then deserialize.
   - `write_map`: `crate::output::replace_json_file(dir, COVERAGE_JSON, map)`
     (`src/output.rs:426`), which already writes atomically.
   - `shaping_arguments`: walk the matches as `fail_fast::Rerun::new` does (`fail_fast.rs:225-260`),
     which already writes each argument given on the command line as `--long=value` or `--long`,
     and the arguments after `--` apart. Share that walk: this is its second user. Skip the ids of
+    `package`, `workspace` and `exclude_package`, whose resolved result is `packages`, and of
     `jobs`, `output`, `in_diff`, `base_coverage`, `dir`, `timeout`, `build_timeout`,
     `timeout_multiplier`, `build_timeout_multiplier`, `minimum_test_timeout`, `shard`,
     `test_selection`, `colors`, `level`, `stop_tests_on_failure`, `seed_target`, `list`,
@@ -736,26 +765,36 @@ fn syntactic_paths_name_trait_methods_by_their_type_and_trait() {
 #[test]
 fn only_files_a_crate_root_reaches_are_indexed_and_an_unreachable_one_may_fail_to_parse() {
     let tree = tree(&[
-        ("src/lib.rs", "mod inner;
-pub fn a() {}
-"),
-        ("src/inner.rs", "pub fn b() {}
-"),
-        ("src/orphan.rs", "pub fn c() {}
-"),
-        ("testdata/broken.rs", "fn {
-"),
+        (
+            "src/lib.rs",
+            "mod inner;\nmod nested;\nmod outer { mod deep; }\ninclude!(\"generated.rs\");\npub fn a() {}\n",
+        ),
+        ("src/inner.rs", "pub fn b() {}\n"),
+        ("src/nested.rs", "mod leaf;\n"),
+        ("src/nested/leaf.rs", "pub fn d() {}\n"),
+        ("src/outer/deep.rs", "pub fn e() {}\n"),
+        ("src/generated.rs", "pub fn g() {}\n"),
+        ("src/leaf.rs", "pub fn wrong() {}\n"),
+        ("src/orphan.rs", "pub fn c() {}\n"),
+        ("testdata/broken.rs", "fn {\n"),
     ]);
     let functions = tree
         .functions()
         .map(|f| (f.file.as_str(), f.path.as_str()))
         .collect_vec();
-    assert_eq!(functions, [("src/inner.rs", "b"), ("src/lib.rs", "a")]);
+    assert_eq!(
+        functions,
+        [
+            ("src/generated.rs", "g"),
+            ("src/inner.rs", "b"),
+            ("src/lib.rs", "a"),
+            ("src/nested/leaf.rs", "d"),
+            ("src/outer/deep.rs", "e"),
+        ]
+    );
     assert!(!tree.reaches(Utf8Path::new("src/orphan.rs")));
     assert!(matches!(
-        try_tree(&[("src/lib.rs", "mod inner;
-"), ("src/inner.rs", "fn {
-")]),
+        try_tree(&[("src/lib.rs", "mod inner;\n"), ("src/inner.rs", "fn {\n")]),
         Err(FullInput::Parse { .. })
     ));
 }
@@ -764,7 +803,10 @@ pub fn a() {}
 The first test is the excluded out-of-line module: `helpers` is `#[cfg(test)] mod helpers;`,
 which the mutation visitor never reads (design Measured 8). In the second, `outer` and
 `outer::inner` start on one line, so the order is the path's. The third is the fork's own
-`testdata/parse_fails` case: a `.rs` file no root reaches does not send a run full.
+`testdata/parse_fails` case: a `.rs` file no root reaches does not send a run full. It also pins
+where a `mod` resolves. `src/nested.rs`'s `mod leaf;` is `src/nested/leaf.rs`, never the
+`src/leaf.rs` beside it, which is rbp's `src/api.rs` and `src/api/delivery.rs` layout. An inline
+`mod outer { mod deep; }` adds `outer/`.
 
 - [ ] **Step 3: watch them fail.** `cargo nextest run --all-features -E 'test(/scope::tree::/)'`.
   Expected count once they compile: 3.
@@ -774,9 +816,15 @@ which the mutation visitor never reads (design Measured 8). In the second, `oute
   `<Type as Trait>` (the last path segment of each, generics dropped), a `trait` pushes its name,
   a function pushes its name. Every `fn` with a body is a function, trait defaults included. A
   function's lines start at its first attribute: `syn` spans start at the `fn` token, so take the
-  minimum over `attrs`' spans. Crate paths: from each root, follow `mod foo;` to `foo.rs` or
-  `foo/mod.rs` beside the declaring file, or to a `#[path]`, whatever its attributes. Ignore no
-  `cfg`. Index only what that walk reaches, and the files in `also`. Do not reuse `visit.rs`'s
+  minimum over `attrs`' spans. Crate paths: from each root, follow `mod foo;` whatever its
+  attributes. In a crate root or a `mod.rs` it is `foo.rs` or `foo/mod.rs` in the declaring
+  file's directory. In any other file `src/a.rs` it is `src/a/foo.rs` or `src/a/foo/mod.rs`. An
+  inline `mod x { … }` adds `x/` to the directory for the `mod` items inside it. A `#[path]`
+  resolves as `rustc` resolves it. Follow an item-position `include!("…")` to its file, relative
+  to the declaring file, and index that file under the declaring module. Ignore no `cfg`. Index
+  only what that walk reaches, and the files in `also`. **This step said `mod foo;` resolves
+  beside the declaring file in every file. That was wrong** for every file but a crate root and a
+  `mod.rs`. Do not reuse `visit.rs`'s
   walk: it skips excluded modules by design (`visit.rs:742-745`).
   - Visibility: `pub(crate)`, because `schemata::coverage::map` (Task 4) names functions with it.
   - Span positions come from `proc-macro2`'s `span-locations`, already a feature
@@ -1222,8 +1270,11 @@ pub(crate) struct Changes {
 `DiffFilterError::InvalidDiff`, as for `--in-diff`. `Changes::base_line(&self, path, head_line)
 -> Option<usize>`: the base line of a head line, or `None` when the diff inserted it.
 `Changes::base_text(&self, path, head_text: Option<&str>) -> Result<String, FullInput>`: the head
-text with the diff reversed, with no fuzz; a file the diff does not name is its head text; a `.rs`
-patch with no hunks, or a reverse that does not apply exactly, is `FullInput::BaseText`. Add
+text with each hunk's head lines replaced by its base lines at the hunk's stated head range; a
+file the diff does not name is its head text; a `.rs` patch with no hunks, or a hunk whose head
+lines differ at its stated range, is `FullInput::BaseText`. `Changes::check_head(&self, read:
+impl Fn(&Utf8Path) -> Option<String>) -> Result<(), DiffFilterError>` checks every file the diff
+names this way, Rust or not, and fails as `--in-diff` fails on a mismatched diff. Add
 `BaseText { file: String }` to `FullInput`.
 
 In `test_util.rs`:
@@ -1348,15 +1399,19 @@ fn a_rename_keeps_its_base_path_and_a_reverse_that_needs_fuzz_is_base_text() {
     );
     // The context line `fn c() {}` no longer matches. The default fuzz of 2 would apply it.
     let stale = "fn a() {}\nfn b2() {}\nfn c2() {}\n";
-    assert!(matches!(
-        changes.base_text(path, Some(stale)),
-        Err(FullInput::BaseText { .. })
-    ));
+    // The hunk's lines are one line below their stated range. A search would find them.
+    let shifted = "fn z() {}\nfn a() {}\nfn b2() {}\nfn c() {}\n";
+    for head in [stale, shifted] {
+        assert!(
+            matches!(changes.base_text(path, Some(head)), Err(FullInput::BaseText { .. })),
+            "{head:?}"
+        );
+    }
 }
 ```
 
 The second test runs the binary entry that design Measured 4 read but did not run. The fourth
-holds the rename and the fuzz (design, Part 2).
+holds the rename, the fuzz and the search (design, Part 2).
 
 - [ ] **Step 3: watch them fail.** `cargo nextest run --all-features -E 'test(/scope::diff::/)'`.
   Expected count once they compile: 4.
@@ -1364,9 +1419,12 @@ holds the rename and the fuzz (design, Part 2).
 - [ ] **Step 4: implement** with `flickzeug`, as `in_diff.rs` does. Strip an `a/` or `b/`
   prefix. A modified path of `/dev/null` takes the original path. `base_lines` and `head_lines`
   walk each hunk from `old_range().start()` and `new_range().start()`. `base_path` is the
-  patch's original path. `base_text` applies `Diff::reverse()` with
-  `flickzeug::apply_with_config` and `FuzzyConfig { max_fuzz: 0, .. }`: `flickzeug::apply`
-  defaults to a fuzz of 2 (`flickzeug-0.4.5/src/apply.rs:170-177`). `unified` uses
+  patch's original path. `base_text` builds the base by position from each hunk's
+  `new_range()` and lines, and compares the head lines there first. Do not apply with
+  `flickzeug`: `apply` defaults to a fuzz of 2 (`flickzeug-0.4.5/src/apply.rs:170-177`), and
+  `find_position` (`:712-728`) tries every offset outward from the stated line, whatever the
+  fuzz. **This step said `apply_with_config` with `max_fuzz: 0`. That was wrong:** the search
+  still applies a stale hunk at another place. `unified` uses
   `similar::TextDiff::from_lines(base, head).unified_diff().header(…)`.
 
 - [ ] **Step 5: watch them pass.** Expected: 4 passed.
@@ -1969,25 +2027,36 @@ In `typename.rs`, the companion table, verbatim:
 /// A derive that is not here is taken to generate impls only (design, Open question 5).
 /// Each entry names a public crate's macro, never a consumer's.
 pub(crate) const COMPANIONS: &[(&str, &[&str])] = &[
-    ("DeriveEntityModel", &["Entity", "Column", "ActiveModel", "Model"]),
-    ("sea_orm::model", &["Entity", "Column", "ActiveModel", "Model"]),
+    ("DeriveEntityModel", SEA_ORM_ENTITY),
+    ("sea_orm::model", SEA_ORM_ENTITY),
+];
+
+/// What `sea-orm`'s entity macros define in an entity's module, read from
+/// `sea-orm-macros` 2.0.2's source (design, Part 2, rule 4).
+const SEA_ORM_ENTITY: &[&str] = &[
+    "Entity", "Column", "PrimaryKey", "Relation", "ActiveModel", "ActiveModelEx", "Model", "ModelEx",
 ];
 ```
 
-Before you commit the table, read the `DeriveEntityModel` expansion in the `sea-orm` source that
-the registry serves for its `max_stable_version`. Add any other type it defines in the item's
-module to both entries. Record the version and what you read in the batch report.
+Before you commit the table, read the entity macros in the `sea-orm-macros` source that the
+registry serves for its `max_stable_version`. Add any other type they define in the item's module.
+Record the version and what you read in the batch report. **The table listed four names until the
+plan review. That was wrong:** 2.0.2 also defines `PrimaryKey`, `Relation` and `ActiveModelEx`,
+and its derives require a `ModelEx`, which rbp's dense entities construct.
 
 - [ ] **Step 2: write the failing tests** in `resolve.rs`'s `mod test`.
 
 ```rust
 const SHAPES: &str = indoc! {r#"
-    use std::sync::Arc;
+    use std::sync::{Arc, LazyLock};
     #[derive(Debug, Clone, PartialEq)]
     pub struct Point {
         #[serde(rename = "x_pos")]
         pub x: i32,
         pub y: i32,
+    }
+    impl Point {
+        pub fn is_origin(&self) -> bool { self.x == 0 && self.y == 0 }
     }
     pub use self::Point as Pt;
     type Shared = Arc<Option<Point>>;
@@ -1997,10 +2066,12 @@ const SHAPES: &str = indoc! {r#"
     pub struct Label {
         pub text: String,
     }
+    pub static ORIGIN: LazyLock<Point> = LazyLock::new(|| Point { x: 0, y: 0 });
     pub fn origin() -> Point { Point { x: 0, y: 0 } }
     pub fn length(p: &Path) -> usize { p.points.len() }
     pub fn first(p: &Pt) -> i32 { p.x }
     pub fn label(l: &Label) -> usize { l.text.len() }
+    pub fn shared_x() -> i32 { ORIGIN.x }
     #[cfg(test)]
     mod tests {
         #[test]
@@ -2015,6 +2086,7 @@ fn a_change_to_a_derived_type_marks_what_names_it_or_a_type_that_holds_it_aliase
         ("pub y: i32,\n", "pub y: i32,\n    pub z: i32,\n"),
         ("#[derive(Debug, Clone, PartialEq)]", "#[derive(Debug, Clone)]"),
         ("rename = \"x_pos\"", "rename = \"x\""),
+        ("pub struct Point {", "#[serde(deny_unknown_fields)]\npub struct Point {"),
     ];
     for (from, to) in edits {
         let head = SHAPES.replacen(from, to, 1);
@@ -2023,10 +2095,13 @@ fn a_change_to_a_derived_type_marks_what_names_it_or_a_type_that_holds_it_aliase
         assert_eq!(
             resolution.marked(),
             set([
+                "src/lib.rs: Point::is_origin",
                 "src/lib.rs: first",
                 "src/lib.rs: length",
                 "src/lib.rs: origin",
+                "src/lib.rs: shared_x",
                 "src/lib.rs: tests::origin_is_zero",
+                "src/lib.rs:19-19",
             ]),
             "{to:?}"
         );
@@ -2177,10 +2252,15 @@ fn a_derive_replaced_by_a_manual_impl_marks_what_names_the_type() {
 }
 ```
 
-The first test's four edits are the four ways a derived type changes. The inserted field is the
-common case: it has no base-side line (design, Measured 15). `tests::origin_is_zero` names `Point`
-only inside `assert_eq!`'s tokens. `first` names it only through the `Pt` rename, and `length`
-reaches it only through `Path`'s field, whose `Shared` alias hides it. The last test is
+The first test's five edits are the ways a derived type changes: a field, an inserted field, the
+derive list, a helper, and an inserted outer attribute. The inserted field is the common case: it
+has no base-side line (design, Measured 15). `tests::origin_is_zero` names `Point` only inside
+`assert_eq!`'s tokens. `first` names it only through the `Pt` rename. `length` reaches it only
+through `Path`'s field, whose `Shared` alias hides it. `Point::is_origin` names nothing but `self`.
+`ORIGIN` at line 19 is a `static` whose initializer is not a function, so it is marked by extent,
+and `shared_x` through the static's name. **The test had four edits, and no `self` method or
+`static`, until the adversarial review. That was wrong:** Measured 17's replay counted `self` and an inserted outer
+attribute, so the plan specified a narrower rule than the one measured. The last test is
 displacement shape 4, which this rule now resolves.
 
 - [ ] **Step 3: watch them fail.** Filter `test(/scope::resolve::/)`. Expected count: 16, of which
@@ -2201,30 +2281,37 @@ displacement shape 4, which this rule now resolves.
 
 INTENT:
 - **`tree.rs`** indexes every struct, enum and union with its module path, its derive names (from
-  `derive(…)` and `cfg_attr(…, derive(…))`), its outer attributes, and the lines of its derive
-  list, of each helper attribute, of each field and of each variant. It indexes each field's and
-  variant's `syn::Type`, each `type` alias with its right side, and each `use … as` rename.
+  `derive(…)` and `cfg_attr(…, derive(…))`), its outer attributes and its lines, outer attributes
+  and doc comments included. It indexes each field's and variant's `syn::Type`, each `type` alias
+  with its right side, each `use … as` rename, each glob `use` of an enum's variants, and each
+  `const` and `static` with its type and initializer.
 - **`paths.rs`** resolves a name in a file: a definition in the same file, then one a `use` brings
-  in, then one a qualifier names, else every definition of the name. Task 11's caller rule uses it
-  too. It is the first of its two users, so it lives on its own now.
+  in, then one a qualifier names. It returns `Resolved(defs)` or `Ambiguous(every definition of
+  the name)`. This rule treats `Ambiguous` as every definition. Task 11's caller rule treats it as
+  nothing. It is the first of its two users, so it lives on its own now.
 - **T.** A base-side changed line, or an inserted head line that resolves to an item the base has,
-  inside a derived type's derive list, a helper attribute, a field or a variant. For a
+  on any line a derived type holds: header, generics, `where`, an outer attribute or doc comment,
+  the derive list, a helper, a field or a variant. A `cfg` or `cfg_attr` line is Task 8's
+  `CfgChanged` first. For a
   `macro_rules!` whose transcriber holds a `derive(…)` on a `struct`, `enum` or `union`: a changed
   row of an item-position invocation adds the name it emits, and a changed definition adds every
   name it emits. The name is a literal identifier after the keyword in the transcriber, or the
   invocation's binding of a `$name:ident` that the matcher puts after nothing but
   `$(#[$m:meta])*` and an optional `$v:vis`. Anything else is `MacroDerivedType`.
-- **T\*.** Add every `COMPANIONS` name of a T member's derives and attribute macros, in its module.
-  Then add every struct, enum or union of the parsed packages whose fields or variants hold a
+- **T\*.** Add every struct, enum or union of the parsed packages whose fields or variants hold a
   `T*` type, to a fixed point. Walk a field's type whole, generic arguments included. Expand a
-  `type` alias first. Resolve each name with `paths.rs`.
+  `type` alias first. Resolve each name with `paths.rs`. Each type that joins, T's included, adds
+  its `COMPANIONS` names in its module.
 - **Marks.** Every function whose token stream, read with `quote::ToTokens`, holds an identifier
-  that resolves to a `T*` type, a `type` alias of one, or a `use … as` rename of one. One mark per
-  function and type, why `Derived(<type>)`. This rule replaces the named-item rule for a line of a
-  derived type.
+  that resolves to a `T*` type, a `type` alias of one, a `use … as` rename of one, or a variant
+  of a `T*` enum under a glob `use` of its variants. A function in `impl X` or `impl Trait for X`
+  names `X`. One mark per function and type, why `Derived(<type>)`. A `const` or `static` whose
+  type or initializer names a `T*` type gets a `Lines` mark over its lines, and joins the names
+  the named-item rule extends through, so every function that names it is marked. This rule
+  replaces the named-item rule for a line of a derived type.
 - **Full inputs.** A changed line holding `derive(` that no parsed item holds is
-  `UnattributedDerive`, before the macro rules see it. A changed derive or helper attribute on an
-  item that carries an attribute macro outside `COMPANIONS` is `UnknownGenerator`. An attribute
+  `UnattributedDerive`, before the macro rules see it. Any change to an item that carries an
+  attribute macro outside `COMPANIONS` is `UnknownGenerator`. An attribute
   macro is a non-built-in outer attribute whose path has more than one segment, or any non-built-in
   outer attribute on an item with no derive. Keep the built-in list as a `const` with a comment
   naming the Rust reference's "Built-in attributes index" as its source.
@@ -2675,6 +2762,9 @@ pub(crate) struct Packages {
     /// The workspace packages the invocation's packages depend on, dev and build
     /// dependencies included, by directory from the tree root.
     pub depended_on: BTreeSet<Utf8PathBuf>,
+    /// For each workspace package, the workspace packages that depend on it, directly or
+    /// not, by directory. A new impl in one can make a mutant in another compile.
+    pub dependents: BTreeMap<Utf8PathBuf, BTreeSet<Utf8PathBuf>>,
 }
 ```
 
@@ -2972,6 +3062,7 @@ fn a_change_the_build_carries_to_every_test_runs_every_mutant_and_one_in_an_unre
     let packages = |compile_time: &[&str], depended_on: &[&str]| Packages {
         compile_time: compile_time.iter().map(Utf8PathBuf::from).collect(),
         depended_on: depended_on.iter().map(Utf8PathBuf::from).collect(),
+        ..Packages::default()
     };
     let full = |p: &Packages| selected(&at_map_mutants(), &base, &head, p, &[A, B, C]).full();
     assert_eq!(full(&packages(&["macros"], &[])), Some("compile_time_package"));
@@ -3039,6 +3130,27 @@ fn a_mark_no_test_executed_runs_full_only_in_an_incomplete_selection_and_selects
     );
     map.selections[0].complete = false;
     assert_eq!(select(&map).full(), Some("unobserved_change"));
+    // In an incomplete selection, a mark that reaches `t0` also reaches `t1`, which left
+    // no profile, so `c`'s mutant, whose plan holds only `t1`, is selected.
+    let mut map = at_map_mutants();
+    map.selections[0].complete = false;
+    map.selections[0].tests[1].result = Isolated::NoProfile;
+    let head = AT_MAP.replace("n + 1", "n + 10");
+    let selection = selected(
+        &map,
+        &[("src/lib.rs", AT_MAP)],
+        &[("src/lib.rs", &head)],
+        &Packages::default(),
+        &[A, B, C],
+    );
+    assert_eq!(
+        selection.rendered(),
+        [
+            Some("in_diff".to_owned()),
+            Some("test p::tests::t0 src/lib.rs: a".to_owned()),
+            Some("test p::tests::t1 src/lib.rs: a".to_owned()),
+        ]
+    );
 }
 
 #[test]
@@ -3091,10 +3203,12 @@ function's base lines mapped to the map's lines. A `Lines` mark finds those whos
 its lines. A marked test's function at the base is found by its crate path in the crate its
 target and source name; one not found is `TestNotInTree`, because a macro may have generated it.
 A mark whose functions hold no test, in a selection that is not `complete`, is
-`UnobservedChange`. A `MapPlan::All` mutant is selected, `Unplanned`, by any mark that finds a
+`UnobservedChange`. In a selection that is not `complete`, every mark also marks the selection's
+tests whose result is `Isolated::NoProfile`, and its doctest commands. A `MapPlan::All` mutant is
+selected, `Unplanned`, by any mark that finds a
 function of its selection, or of any selection when `selection` is `None`. A `MapPlan::None`
 mutant is never selected by a test. A `NoneMutants` mark selects every `MapPlan::None` mutant of
-its package, `NewlyViable`. Hunks: a changed file in a build-script target is `BuildScript`. A
+its package and of each package in `packages.dependents` for it, `NewlyViable`. Hunks: a changed file in a build-script target is `BuildScript`. A
 changed file under a directory in `packages.compile_time` is `CompileTimePackage`. A changed file
 under a directory in `packages.depended_on` that no function of the map lies in is
 `UnmappedPackage`. Any other changed file in a package that the map does not name is ignored.
@@ -3145,9 +3259,12 @@ fn a_literal_naming_a_changed_file_or_its_directory_marks_the_function_that_hold
 #[test]
 fn a_changed_file_runs_full_when_no_literal_names_it_a_build_script_names_it_or_the_build_reads_it() {
     let lib = "pub fn a() -> u32 { 1 }\n";
+    // Literals that normalize to the tree root, the package or the file's own directory
+    // name no path.
+    let roots = "pub fn a() -> u32 { 1 }\npub fn blank() -> &'static str { \"\" }\npub fn here() -> &'static str { \".\" }\npub fn up() -> &'static str { \"..\" }\n";
     let inside = resolved(
-        &[("p/src/lib.rs", lib), ("p/data/unnamed.txt", "1\n")],
-        &[("p/src/lib.rs", lib), ("p/data/unnamed.txt", "2\n")],
+        &[("p/src/lib.rs", roots), ("p/data/unnamed.txt", "1\n")],
+        &[("p/src/lib.rs", roots), ("p/data/unnamed.txt", "2\n")],
     );
     assert_eq!(inside.full(), Some("unnamed_package_file"));
     let build = "fn main() {\n    let _ = std::fs::read_to_string(\"schema/v1.txt\");\n}\n";
@@ -3156,9 +3273,11 @@ fn a_changed_file_runs_full_when_no_literal_names_it_a_build_script_names_it_or_
         &[("p/src/lib.rs", lib), ("p/build.rs", build), ("p/schema/v1.txt", "2\n")],
     );
     assert_eq!(named_by_build_script.full(), Some("build_script"));
+    // A literal that names a build input does not turn it into one mark.
+    let names_the_lock = "pub fn lock() -> &'static str { include_str!(\"../../Cargo.lock\") }\n";
     let lock = resolved(
-        &[("p/src/lib.rs", lib), ("Cargo.lock", "a\n")],
-        &[("p/src/lib.rs", lib), ("Cargo.lock", "b\n")],
+        &[("p/src/lib.rs", names_the_lock), ("Cargo.lock", "a\n")],
+        &[("p/src/lib.rs", names_the_lock), ("Cargo.lock", "b\n")],
     );
     assert_eq!(lock.full(), Some("build_input"));
     let outside = resolved(
@@ -3178,11 +3297,17 @@ fn a_changed_file_runs_full_when_no_literal_names_it_a_build_script_names_it_or_
   Measured 10): a literal names a changed path when, joined to the literal's file's directory,
   its package directory or the tree root, it equals the path or a directory that holds it. The
   literal's line resolves through `Tree::item_at`, as a changed line would, why `Literal(<path>)`.
-  A literal inside a build-script target that names a changed path is
-  `FullInput::BuildScript`. A changed non-Rust path that no literal names: `UnnamedPackageFile`
-  when `Tree::package_of` finds a package. Outside every package, `Cargo.lock`, a `Cargo.toml`,
-  `rust-toolchain`, `rust-toolchain.toml` and a file under `.cargo/` whose name starts with
-  `config` are `BuildInput`; anything else marks nothing. A `whole_file` change counts as changed.
+  First, before any literal: `Cargo.lock`, any `Cargo.toml`, `rust-toolchain`,
+  `rust-toolchain.toml` and a file under `.cargo/` whose name starts with `config` are
+  `BuildInput`. Drop every literal that normalizes (`reads.rs:84-97`) to the tree root, to its
+  package's directory or to its own file's directory: `""`, `"."`, `"/"`, `"./"`, and `".."` from
+  `src/`. Accept a directory literal only strictly below its package's directory. A literal inside
+  a build-script target that names a changed path is `FullInput::BuildScript`. A changed non-Rust
+  path that no literal names: `UnnamedPackageFile` when `Tree::package_of` finds a package;
+  anything else marks nothing. **This step checked literals first and kept every literal. Both
+  were wrong.** rbp's `s3_object_store.rs:4319` names `Cargo.lock` with `include_str!`, so a
+  lockfile change became one mark. And `""` names every path once the `.rs` filter at
+  `reads.rs:51-53` is gone, so `unnamed_package_file` and `build_input` never fired. A `whole_file` change counts as changed.
   A renamed file is a change at its base path and at its path. A changed `.rs` file that no crate
   root reaches (`Tree::reaches`) is a non-Rust path here. Doc comment on the module, verbatim:
 
@@ -3434,10 +3559,10 @@ fn base_coverage_requires_in_diff() {
 }
 
 #[test]
-fn base_coverage_refuses_a_map_of_another_version_in_small_well_tested_tree() {
+fn base_coverage_refuses_a_map_with_no_version_in_small_well_tested_tree() {
     let tmp = copy_of_testdata("small_well_tested");
     let map = tmp.path().join("coverage-base.json");
-    write(&map, r#"{"version": 99}"#).unwrap();
+    write(&map, r#"{"cargo_mutants_version": "27.1.0"}"#).unwrap();
     let diff = tmp.path().join("branch.diff");
     write(&diff, "").unwrap();
     run()
@@ -3449,7 +3574,7 @@ fn base_coverage_refuses_a_map_of_another_version_in_small_well_tested_tree() {
         .arg(&map)
         .assert()
         .code(1)
-        .stderr(contains("version 99").and(contains("version 1")));
+        .stderr(contains("coverage map has no numeric version"));
 }
 
 #[test]
@@ -3593,9 +3718,49 @@ fn coverage_scope_run_reports_a_survivor_when_a_test_drops_its_call_and_assertio
 }
 ```
 
-- [ ] **Step 3: watch them fail.** Filter
-  `test(/^(base_coverage_|coverage_scope_(list|run_reports))/)`. Expected count: 6. The three
-  `base_coverage_` tests fail on the unknown flag.
+In `src/scope/mod.rs`'s `mod test`, the comparison that runs a map full, verbatim:
+
+```rust
+#[test]
+fn a_map_that_differs_from_this_run_in_what_shapes_a_plan_runs_full() {
+    let mut map = CoverageMap::empty();
+    map.machine.os = std::env::consts::OS.to_owned();
+    map.machine.arch = std::env::consts::ARCH.to_owned();
+    let today = Today::from_map(&map);
+    assert_eq!(map_differs(&map, &today), None);
+    // Another host of the same target scopes a run.
+    let mut bigger = map.clone();
+    bigger.machine.logical_cpus = 64;
+    assert_eq!(map_differs(&bigger, &today), None);
+    let cases: [(&str, fn(&mut CoverageMap)); 6] = [
+        ("version_differs", |m| m.cargo_mutants_version = "0.0.0-other".to_owned()),
+        ("arguments_differ", |m| m.arguments.push("--features=f".to_owned())),
+        ("arguments_differ", |m| m.packages.push("other".to_owned())),
+        ("config_differs", |m| m.config_hash = Some("0123456789abcdef".to_owned())),
+        ("machine_differs", |m| m.machine.os = "plan9".to_owned()),
+        ("machine_differs", |m| m.machine.arch = "sparc".to_owned()),
+    ];
+    for (kind, change) in cases {
+        let mut other = map.clone();
+        change(&mut other);
+        assert_eq!(map_differs(&other, &today).map(|f| f.kind()), Some(kind), "{kind}");
+    }
+}
+```
+
+`Today` holds what this run would write in those fields: `cargo_mutants_version`, `arguments`,
+`packages`, `config_hash`, `os` and `arch`. `Today::from_map` is `#[cfg(test)]`.
+`map_differs(map: &CoverageMap, today: &Today) -> Option<FullInput>` checks in that order.
+`FullInput` gains `MachineDiffers { map_os: String, map_arch: String }`.
+
+Add `"--base-coverage", "m.json"` to the respelled argv of Task 2's
+`shaping_arguments_ignore_the_binary_path_and_the_spelling_and_keep_what_shapes_the_run`, now that
+the flag exists.
+
+- [ ] **Step 3: watch them fail.** Filters
+  `test(/^(base_coverage_|coverage_scope_(list|run_reports))/)`, expected count 6, and
+  `test(/scope::a_map_that_differs/)`, expected 1. The three `base_coverage_` tests fail on the
+  unknown flag.
 
 - [ ] **Step 4: implement.**
   - `Args` in `src/main.rs` gains `--base-coverage <FILE>`, `requires = "in_diff"`, under the
@@ -3611,10 +3776,10 @@ fn coverage_scope_run_reports_a_survivor_when_a_test_drops_its_call_and_assertio
     each selected mutant's `Reason` keyed by `mutant.name(true)`, the mode, the full input if
     any, and whether method callers were resolved.
   - `scope_mutants` reads the map with `read_map`. `MapRead::OtherVersion` gives
-    `VersionDiffers`. Then it compares the map's `arguments` and `config_hash` with today's,
-    giving `ArgumentsDiffer` and `ConfigDiffers`. It checks the diff's head side against the tree
-    with `in_diff::check_diff_new_text_matches` (`in_diff.rs:159`, made `pub(crate)`), and fails
-    as `--in-diff` does on a mismatch. It parses the workspace packages that hold a file of
+    `VersionDiffers`. Then `map_differs` compares the rest. It checks the head side of every file
+    the diff names with `Changes::check_head` (Task 6), and fails as `--in-diff` does on a
+    mismatch. **This step used `in_diff::check_diff_new_text_matches`. That was wrong:** it checks
+    only files that hold a mutant (`in_diff.rs:159-170`), so a stale hunk in a test file passed. It parses the workspace packages that hold a file of
     `map.files`, and every workspace package they depend on, dev and build dependencies
     included (`Packages::depended_on`). The base tree takes each file's base text from
     `Changes::base_text`. The head tree is the same packages read from disk. Crate roots,
@@ -3645,7 +3810,7 @@ fn coverage_scope_run_reports_a_survivor_when_a_test_drops_its_call_and_assertio
 ```
 cargo fmt --all && cargo clippy --all-targets --all-features -- -D warnings
 git add testdata/coverage_scope
-git commit -m 'Add --base-coverage, which selects the mutants a diff can affect and records why' -- src/main.rs src/list.rs src/scope/mod.rs src/schemata/mod.rs src/schemata/run.rs tests/main.rs testdata/coverage_scope
+git commit -m 'Add --base-coverage, which selects the mutants a diff can affect and records why' -- src/main.rs src/list.rs src/scope/mod.rs src/schemata/mod.rs src/schemata/run.rs src/schemata/coverage/map.rs tests/main.rs testdata/coverage_scope
 ```
 
 - [ ] **Batch F end:** `df -h /System/Volumes/Data`, then the whole suite. Report counts, the

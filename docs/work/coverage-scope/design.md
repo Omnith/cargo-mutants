@@ -347,8 +347,8 @@ invocation generates is found by the definition's extent, not by the invocation'
 expression-position invocation lies inside its caller's extent. A changed definition reaches it
 only through a rule that reads the caller's tokens, because no extent overlaps the definition.
 
-**17. The type-name rule costs less than half the derive fallback over rbp's 25 `core` replays,
-and runs none of them full.** Measured 2026-12-01 by `typename_rule.py`, kept with rbp's notes. It
+**17. The type-name rule costs less than half the derive fallback over rbp's 25 `core` replays.
+Its derive trigger runs none of them full. The replay models no map lag.** Measured 2026-12-01 by `typename_rule.py`, kept with rbp's notes. It
 replays the derive rules over the 25 runs of rbp's Measured 25. The full run's logs give a lower
 bound on which tests executed a production function:
 
@@ -364,12 +364,23 @@ runs the derive trigger fires on: 16 of 25; runs where (iii-T) > (iii): 15; runs
 
 Summed over the 25 runs from the per-run lines of `typename-rule.txt`:
 
-| Rule | Worker seconds | Full runs |
+| Rule | Worker seconds | Full runs from the derive trigger |
 |---|---|---|
 | (iii): rbp's rule with no derive handling | 22,268 | 0 |
 | (F): the derive fallback (Measured 15) | 91,391 | 16 of 25 |
 | (T): the type-name rule, every definition of a name | 45,292 | 0 |
 | **(Tr): the type-name rule, names resolved (adopted)** | **37,343** | **0** |
+
+**This entry said the rule runs none of the 25 full. That was wrong as a claim about the fork.**
+The replay counts only the derive trigger. It does not model `lagged_span`: a marked function or
+test whose span changed between C and B runs full in the fork. The type-name rule marks more
+functions than (iii), so more runs can lag. `lag_span.py` counts changed functions, not marks, so
+it cannot re-derive this. rbp's item measures it on its first scoped runs.
+
+The replay counts two things that Part 2 now states, and that the first version of Part 2 left
+out. `self` and `Self` inside `impl X` name `X`, so every function of an impl of `X` names it
+(`typename_rule.py:18`, `:273-276`). An inserted line among a type's outer attributes is a change
+to the type.
 
 #516 is 654 mutants and 493 s under both (iii) and (Tr). A function that names a T\* type only
 inside a macro's arguments is one that a rule walking only parsed types and paths would drop:
@@ -380,9 +391,21 @@ all runs: fns naming T* 7629, only inside macro arguments 90
 ```
 
 `typename_hunt.py` and `typename_macro_items.py` hunted the shapes that reach a derived type
-without naming it. They found the three holes that Part 2 closes: `sea-orm`'s generated
-companions, `type` aliases, and `macro_rules!` items that emit a derived type. They were not re-run
-for this entry.
+without naming it. They were not re-run for this entry. Summed from the hunt's six chunk outputs,
+`typename-hunt-0.txt` to `-5.txt`, over 97 merge-package rows with a derived-item hit:
+
+| Category | What it is | Merges | Disposal |
+|---|---|---|---|
+| `alias` | a `type` alias whose right side names T\* | 20 | Part 2, rule 1 |
+| `const` | a `const` or `static` whose declared type names T\* | 15 | Part 2, rule 3 |
+| `infer` | a function that deserializes with no turbofish, in a file that names T\*, and names none itself | 65 | not detected. Open question 6 |
+| `entity` | a `sea-orm` entity, whose generated companions code names instead | 8 | Part 2, rule 4 |
+| `rename` | a `use … as` rename of a T\* type | 4 | Part 2, aliases |
+| `flatten` | a `#[serde(flatten)]` field of a T\* type | 2 | covered: the field's type is walked, so its holder joins T\* |
+| `vglob` | a glob `use` of a T\* enum's variants | 1 | Part 2, rule 3 |
+
+**This entry said the hunt found three holes. That was wrong:** it found seven categories, and
+four of them had no stated disposal.
 
 Selection width came from test fixtures that bundle the changed type, such as rbp's `Rig`,
 `Harness` and in-memory adapters. It did not come from types that many functions name.
@@ -449,17 +472,27 @@ a run with the same filter. **This part said every run that collected coverage w
 was wrong:** a scoped run collects coverage for its changed tests (Part 6, step (c)), and it would
 have written a map of that slice.
 
-**The reader reads two fields before the rest.** It reads `version` and `cargo_mutants_version`
-from the JSON value first. Another `version` refuses the run with exit 1, naming both. Another
-`cargo_mutants_version` runs full (`version_differs`), because the rest may not parse. A change to
-any field of the map bumps `version`. **The reader deserialized the whole map after checking
-`version`. That was wrong:** a map from another fork version whose fields differ failed to parse
-and exited 1, where it should run full.
+**The reader reads two fields before the rest, and runs full when either differs.** It reads
+`version` and `cargo_mutants_version` from the JSON value first. If either differs from this
+build's, the run selects every mutant (`version_differs`), and the rest of the map is not read. A
+change to any field of the map bumps `version`. Only unreadable JSON, or a map with no numeric
+`version`, refuses the run with exit 1. **This part refused another `version` with exit 1. That
+was wrong:** every field change bumps `version`, so the `version_differs` path for another fork
+version was unreachable. A consumer whose stored map predates a fork bump would have failed
+instead of running full.
+
+**The machine is compared on its OS and its architecture.** A map from another OS or architecture
+runs full (`machine_differs`). Plans differ by OS: a test under `#[cfg(target_os = "linux")]`
+executes nothing on macOS, and rbp has such code in at least ten files of `apps/backend-core/src`.
+The host name and the CPU count are not compared, so a map from another machine of the same
+target scopes a run. **The map recorded the machine and compared nothing.**
 
 **The arguments come from clap's parsed matches, not from `argv`.** The map records the arguments
 that shape the population and the tests, and the hash of the configuration file the run loaded. A
 scoped run whose arguments or configuration differ from the map's runs full. Each kept argument is
-written in one form, so `--features f` and `--features=f` compare equal. `--manifest-path` is kept
+written in one form, so `--features f` and `--features=f` compare equal. Package selection is
+compared as the resolved package names, which the map records in `packages`, not as `-p` or
+`--workspace` arguments: two spellings of one set select the same mutants. `--manifest-path` is kept
 relative to the workspace root. `--config` is dropped, because `config_hash` covers its content.
 **The plan read `std::env::args()`. That was wrong:** `argv[0]` is the binary's path, which differs
 between installs, so every map would have run full.
@@ -487,7 +520,10 @@ Measured 15 removed that branch.**
 
 **`rust-src` is the consumer's to install.** rbp pins it in `rust-toolchain.toml` `components`,
 beside `llvm-tools`. Kane approved this on 2026-12-01, on the condition that probe (c) passes
-first. Without it, the gate loses the method-caller rule. A changed method still marks the tests
+first. Probe (c) proves more than that the directory exists. It finds `len`, `write` and `push`
+there, and it measures in the consumer's tree the share of method names defined once that `std`
+does not also define. That share is the part of the method-caller rule that can resolve at all.
+rbp meets the condition when both steps pass on its gate machine. Without it, the gate loses the method-caller rule. A changed method still marks the tests
 that executed it at C. It does not mark the tests of its callers. rbp decision 2 accepts that
 loss, except for the residual risk it names.
 
@@ -500,18 +536,29 @@ patch with no hunks runs full, because its base text is unknown. A renamed `.rs`
 kept no base path. That was wrong:** a rename with edits resolved its base side at the head's path,
 where the base has no file.
 
-**The base text** is the head text with the diff reversed, with no fuzz. A reverse apply that fails
-is `base_text`. First the diff's head side is checked against the tree, as `--in-diff` checks it
-(`in_diff.rs:159`). **The plan applied the reverse with `flickzeug::apply`, whose fuzz is 2.** A
-stale diff could then apply to the wrong lines with no error.
+**The base text** is built by position, not by search. First, the head side of every file the
+diff names is checked against the tree, line by line at each hunk's stated head range. A mismatch
+fails as `--in-diff` fails on a mismatched diff. Then each hunk's head lines are replaced by its
+base lines at that stated range. A hunk whose head lines do not match there is `base_text`.
+**The first fold of this paragraph applied the reverse with `flickzeug`'s fuzz set to 0. That was
+wrong too:** `find_position` (`flickzeug-0.4.5/src/apply.rs:712-728`) tries every offset outward
+from the stated line, so a stale hunk in a test file could apply at another place. And
+`check_diff_new_text_matches` (`in_diff.rs:159-170`) checks only files that hold a mutant.
 
-**The tree** is every `.rs` file that a crate root of a parsed package reaches through `mod` items,
-whatever their `cfg`, and every file the map names. A file the tree indexes that `syn` cannot parse
-runs full (`parse`). A `.rs` file that no root reaches is not code. A change to it goes through the
-literal rule (Part 4). It is skipped if it does not parse. **The tree read every `.rs` file. That
-was wrong:** the fork's own `testdata/parse_fails` would have sent every scoped run on the fork
-full, and a fixture file would have resolved as code. `build_map` indexes the same files. It gives
-the functions of a file it cannot parse a `null` path, and the reader finds them by extent.
+**The tree** is every `.rs` file that a crate root of a parsed package reaches, whatever the `cfg`,
+and every file the map names. A root reaches a file through `mod` items and through an
+item-position `include!("…")`. A `mod foo;` in a crate root or in a `mod.rs` resolves to `foo.rs`
+or `foo/mod.rs` in the declaring file's directory. In any other file, such as `src/api.rs`, it
+resolves to `src/api/foo.rs` or `src/api/foo/mod.rs`. An inline `mod x { mod y; }` adds `x/` to
+the directory. A `#[path]` is resolved as `rustc` resolves it. A file the tree indexes that `syn`
+cannot parse runs full (`parse`). A `.rs` file that no root reaches is not code. A change to it
+goes through the literal rule (Part 4), and it is skipped if it does not parse. **The tree read
+every `.rs` file. That was wrong:** the fork's own `testdata/parse_fails` would have sent every
+scoped run on the fork full, and a fixture file would have resolved as code. `build_map` indexes
+the same files. It gives the functions of a file it cannot parse a `null` path, and the reader
+finds them by extent. **The plan said a `mod foo;` resolves beside the declaring file in every
+file, and left out `include!`. Both were wrong:** rbp's `src/api.rs` declares `mod delivery;`,
+which is `src/api/delivery.rs`.
 
 **Packages.** The fork parses every workspace package that the invocation's packages depend on,
 dev and build dependencies included. Three kinds of change run full, with no exception: a hunk in a
@@ -523,11 +570,13 @@ wrong:** `compile_time_packages` (`schemata/mod.rs:1706-1745`) adds a proc-macro
 never the proc-macro package itself. A dependency package with no instrumented function was
 ignored too.
 
-**Build inputs at the root.** A change to `Cargo.lock`, to a `Cargo.toml` outside every package, to
-`rust-toolchain` or `rust-toolchain.toml`, or to a file under `.cargo/` whose name starts with
-`config`, runs full (`build_input`). Each changes how every crate builds. The fork cannot see a
-consumer's triggers, so it does not rely on them. A `Cargo.toml` inside a package is a changed file
-of that package, which Part 4 already runs full.
+**Build inputs.** A change to `Cargo.lock`, to any `Cargo.toml`, to `rust-toolchain` or
+`rust-toolchain.toml`, or to a file under `.cargo/` whose name starts with `config`, runs full
+(`build_input`). Each changes how crates build. The fork cannot see a consumer's triggers, so it
+does not rely on them. These are checked before the literal rule. **This paragraph left a
+package's `Cargo.toml` to Part 4, and Part 4 applied literals first. That was wrong:** rbp's
+`s3_object_store.rs:4319` holds `include_str!("../../../../Cargo.lock")`, so a lockfile change
+would have marked one function.
 
 **Lines since the map.** A base file the map does not name counts as changed since the map on every
 line. The map names every file the tree indexes, so such a file is new since C.
@@ -552,42 +601,63 @@ rbp decision 2. The plan holds one test per rule. These points are this fork's o
   A word-bounded `fn <name>` in any dependency's source, or in `rust-src`, makes the name
   ambiguous. Without `rust-src` every method call is ambiguous (Part 1, probe (c)). An ambiguous
   call marks nothing, which rbp decision 2 accepts as covered by the coverage rule.
-- **A new `impl Trait for T`, or a derive name added to an existing item, selects every mutant of
-  the package whose map plan is `none`** (`newly_viable`). Such a mutant was unviable at C, or no
-  test reached it. The new impl can make it compile, or reach it.
+- **A new `impl Trait for T`, or a derive name added to an existing item, selects every mutant
+  whose map plan is `none` in `T`'s package and in every workspace package that depends on it**
+  (`newly_viable`). Such a mutant was unviable at C, or no test reached it. The new impl can make
+  it compile, or reach it. **This said `T`'s package only. That was wrong:** a `Default` added in
+  `jast-format` can make a replacement in `core` compile.
 - **A test the map names that the base tree does not hold runs full (`test_not_in_tree`).** A
   macro can generate a test. It is not a lagged span, so it gets its own input.
 - **A mark that reaches no test runs full in an incomplete selection (`unobserved_change`).** A
   doctest, or a child process that wrote no profile, may have executed it. In a complete selection
-  it selects nothing. A mutant whose plan is `all` is selected by any mark in its selection
-  (`unplanned`).
+  it selects nothing. In an incomplete selection, a mark that does reach tests also marks the
+  selection's tests that left no profile, and its doctests. A mutant whose plan is `all` is
+  selected by any mark in its selection (`unplanned`). **The first fold ran full only on a mark
+  that reached no test. That was not enough:** a mark that reached one test left out the
+  unprofiled test that also executed it.
 - **A derive helper attribute is any attribute on a derived item, its fields or its variants that
   is not one of the compiler's built-in attributes.** `serde`, `default`, `error`, `sea_orm` and
   `schema` are helpers by this rule. So is any other derive's helper.
 
 **The type-name rule.** Kane, 2026-12-02 (Measured 17). It resolves every change to a derived type.
 A derived type is a struct, enum or union with a `derive(…)` or a `cfg_attr(…, derive(…))`. It
-changes when a base-side line, or an inserted head line that resolves to it, is in its derive list,
-in a helper attribute, in a field or in a variant.
+changes when a base-side line, or an inserted head line that resolves to it, is any line the item
+holds: its header, generics and `where` clause, any outer attribute or doc comment, its derive
+list, a helper attribute, a field or a variant. A `cfg` or `cfg_attr` line still runs full first.
+**This rule named only the derive list, helpers, fields and variants. That was wrong:** a doc
+comment feeds `utoipa`'s schema, a bound changes a derived impl, and the replay counted an inserted
+outer attribute (Measured 17).
 
 1. **T** is the derived types the diff changes. **T\*** is T plus every struct, enum or union of
    the parsed packages whose fields or variants name a T\* type, to a fixed point. A field's type
    is walked whole, generic arguments included, so `Option<T>`, `Vec<T>`, `Box<T>` and a
    `HashMap` of `T` values contain `T`. A `type` alias is expanded first:
    `type OrgKey = Arc<Mutex<Option<MintedKey>>>` makes a struct with an `OrgKey` field contain
-   `MintedKey`.
+   `MintedKey`. A `#[serde(flatten)]` field is a field like any other.
 2. **A name resolves as the caller rule resolves a path:** a type defined in the same file, then
-   one a `use` brings in, then one a qualifier names. A name that stays ambiguous resolves to every
+   one a `use` brings in, then one a qualifier names. The two rules differ only on a name that
+   stays ambiguous. The caller rule marks nothing for it. This rule resolves it to every
    definition of it.
-3. **Every function whose tokens name a T\* type is marked**, why `derived <type>`. The tokens are
-   the whole token stream: the signature, the body, struct literals, turbofish, and the raw tokens
-   of macro invocations such as `matches!` and `assert_eq!`. 90 of the 7,629 functions in Measured
-   17 named T\* only inside a macro's arguments. The tests that executed a marked function at C
-   select their plans' mutants.
+3. **Every function that names a T\* type is marked**, why `derived <type>`. A function names a
+   type when its token stream holds the type's name: the signature, the body, struct literals,
+   turbofish, and the raw tokens of macro invocations such as `matches!` and `assert_eq!`. A
+   function in `impl X` or `impl Trait for X` also names `X`, through `self` and `Self`. A glob
+   `use` of a T\* enum's variants makes each variant a name of that enum in its module. A `const`
+   or `static` whose declared type or initializer names a T\* type is marked by extent, so a
+   closure in a `LazyLock` initializer is found. A function that names that `const` or `static`
+   is marked too. 90 of the 7,629 functions in Measured 17 named T\* only inside a macro's
+   arguments. The tests that executed a marked function at C select their plans' mutants. **This
+   rule read only a function's own tokens, and no `const` or `static`. That was wrong:** a
+   `&self` method that names nothing else is reached through its impl, which the replay counted,
+   and a `static` initializer is not a function.
 4. **Generated companions.** A derive or an attribute macro can define types beside the item. A
-   small table, keyed by the macro's path, lists them. Its entry is `sea-orm`'s `DeriveEntityModel`
-   derive and `sea_orm::model` attribute: `Entity`, `Column`, `ActiveModel` and `Model` of the
-   item's module join T. The table names public crates only.
+   small table, keyed by the macro's path, lists them. Its entry is `sea-orm`'s
+   `DeriveEntityModel` derive and `sea_orm::model` attribute: `Entity`, `Column`, `PrimaryKey`,
+   `Relation`, `ActiveModel`, `ActiveModelEx`, `Model` and `ModelEx` of the item's module join
+   T\*. A type that joins T\* later in the fixed point brings its companions too. The table names
+   public crates only. **The table listed four names. That was wrong:** `sea-orm-macros` 2.0.2's
+   source defines `PrimaryKey`, `Relation` and `ActiveModelEx`, and requires a `ModelEx` struct,
+   which rbp's dense entities construct.
 5. **A `macro_rules!` that emits a derived type.** A definition whose transcriber holds a
    `derive(…)` on a `struct`, `enum` or `union` emits that type. Its name is a literal identifier
    in the transcriber, or the invocation's binding of a `$name:ident` metavariable. The fork binds
@@ -597,14 +667,19 @@ in a helper attribute, in a field or in a variant.
    (`macro_derived_type`).
 6. **The full fallback stays where T\* cannot be computed.** That is a file that does not parse
    (`parse`), and a changed `derive(` line the fork cannot attach to an item it parsed
-   (`unattributed_derive`). It also stays for a changed derive or helper attribute on an item that
-   carries an attribute macro outside the companion table (`unknown_generator`). An attribute macro
-   is a non-built-in outer attribute with a path of more than one segment, or any non-built-in
-   outer attribute on an item with no derive.
+   (`unattributed_derive`). It also stays for any change to an item that carries an attribute
+   macro outside the companion table (`unknown_generator`). An attribute macro is a non-built-in
+   outer attribute with a path of more than one segment, or any non-built-in outer attribute on an
+   item with no derive. **This said a derive or helper change only. That was wrong:** such a macro
+   can generate types from the fields, so a field change reaches them too. rbp's only
+   multi-segment attribute on a type is `sea_orm::model`, which the table holds.
+
+**Not detected:** a function that deserializes into a T\* type by inference, with no turbofish
+and no name of the type in its own tokens (Measured 17's `infer` category, Open question 6).
 
 Shape 4 of the displacement, a derive replaced by a manual impl, resolves through this rule.
-Removing the derive is a change to its list. The type-name rule replaces the named-item rule for a
-derived type, so a function that names one is marked once, why `derived`.
+Removing the derive is a change to the item. The type-name rule replaces the named-item rule for a
+derived type, so a function that names one is marked once per type, why `derived`.
 
 ### Part 3: macros
 
@@ -620,9 +695,15 @@ type-name rule (Part 2, rule 5).
 
 ### Part 4: non-Rust files
 
-rbp decision 8. The fork generalizes its literal scanner (Measured 10) from `.rs` candidates to
-every changed path, and to a directory that holds one. It keeps the scanner's three bases. A
-literal resolves to the item that holds it. A literal inside a build-script target makes its file a
+rbp decision 8. The build inputs of Part 2 are checked first, and a literal never resolves one.
+The fork generalizes its literal scanner (Measured 10) from `.rs` candidates to every changed path,
+and to a directory that holds one. It keeps the scanner's three bases. A literal that normalizes
+to the tree root, to its package's directory or to its own file's directory is dropped: `""`,
+`"."`, `"/"` and `"./"` all normalize to the root (`reads.rs:84-97`). A directory literal names a
+changed path only when it is strictly below the package's directory. A literal resolves to the
+item that holds it. **This part kept every literal. That was wrong:** today the `.rs` filter at
+`reads.rs:51-53` hides it, but with that filter gone an empty literal names every path, and rbp's
+`apps/backend-core/src` holds many. `unnamed_package_file` and `build_input` would never fire. A literal inside a build-script target makes its file a
 build input: a change to a file it names runs full (`build_script`). A changed file in a mapped
 package's directory that no literal names runs full. A changed file outside every package that no
 literal names marks nothing, unless it is a build input at the root (Part 2).
@@ -652,8 +733,8 @@ it ran in, because of another test in the same process.
 ## Interfaces / contracts
 
 **`--base-coverage <FILE>`.** Requires `--in-diff`. Refuses `--test-selection=all`. Reads a map.
-Refuses with exit 1 a map it cannot read or whose `version` is not 1, naming both versions.
-Otherwise it replaces the `--in-diff` filter with the selection below. With `--list` it prints the
+Refuses with exit 1 a map it cannot read as JSON, or one with no numeric `version`. Another
+`version` or `cargo_mutants_version` runs full (`version_differs`). Otherwise it replaces the `--in-diff` filter with the selection below. With `--list` it prints the
 selection. With `--list --json` each entry gains `selection_reason`. It adds no configuration key.
 
 **`mutants.out/coverage.json`**, written atomically at the end of every full run that collected
@@ -663,7 +744,8 @@ coverage (Part 1):
 |---|---|
 | `version` | `1`. A change to any field bumps it |
 | `cargo_mutants_version`, `cargo_mutants_commit` | the version string, and the commit or `null` |
-| `arguments` | the arguments that shape the population and the tests, one form each, from clap's matches |
+| `arguments` | the arguments that shape the population and the tests, one form each, from clap's matches, package selection excluded |
+| `packages` | the names of the packages the run resolved, sorted |
 | `config_hash` | FNV-1a 64 of the configuration file the run loaded, or `null` |
 | `machine` | `os`, `arch`, `logical_cpus` |
 | `baseline_test_seconds`, `test_timeout_seconds`, `test_jobs`, `concurrent_baseline_passed` | from the run |
@@ -694,7 +776,7 @@ is a mutant proven unviable, or one whose code no test executed.
 | `full` | `input` | the run selected every mutant, because of `input` |
 
 **Full inputs**, each with the file, line or item it concerns: `version_differs`,
-`arguments_differ`, `config_differs`, `base_text`, `parse`, `renamed_file`, `unheld_line`,
+`arguments_differ`, `config_differs`, `machine_differs`, `base_text`, `parse`, `renamed_file`, `unheld_line`,
 `cfg_changed`, `lagged_span`, `test_not_in_tree`, `unobserved_change`, `mutant_not_in_map`,
 `unattributed_derive`, `unknown_generator`, `macro_derived_type`, `new_drop_impl`, `item_macro`,
 `unnamed_package_file`, `unmapped_package`, `compile_time_package`, `build_script`, `build_input`.
@@ -739,6 +821,7 @@ gate times, run in its item against the pinned rev.
 | Folding struct-field and `impl Trait` fallback mutants into the schema | rbp's Out of scope and its Open question 6 | `jast-platform` measures its gain after this item |
 | A consumer's triggers, map transport and per-invocation decision | rbp decisions 6, 7, 9 and 10 are `jast-platform`'s | never in this fork |
 | A new by-value method beside an `&self` one, an impl for `&T` or a smart pointer, and dispatch from outside the workspace | rbp decision 2's residual risk. They are not detected. A new `Drop` impl for an existing type runs full | a full run on the main branch that finds a survivor one of them caused |
+| A function that deserializes into a T\* type by inference, naming none | Measured 17's hunt found the shape in 65 of 97 merge-package rows. No rule marks it (Open question 6) | a survivor it caused, or Kane's answer to Open question 6 |
 | A derive outside the companion table that generates a type, such as `strum`'s `EnumIter`, which defines `<Name>Iter` | the rule treats such a derive as one that generates impls only (Open question 5) | a consumer that names such a type, or a survivor it caused |
 | A cross-version map | the map records the version. Another version runs full | a consumer that cannot afford a full run after each fork bump |
 
@@ -762,6 +845,13 @@ gate times, run in its item against the pinned rev.
    generates impls only. Running full on any derive outside the table would undo Measured 17,
    because `serde`'s and `thiserror`'s derives are outside it. **Recommendation:** keep the
    assumption. Add a derive to the table when a consumer uses one that generates a type.
+
+6. **Inference into a derived type.** A function such as `fn send(…) { let body = from_slice(&b)?;
+   handle(body) }` names no T\* type, so the rule does not mark it. A test that fails before
+   `handle` runs reached the derived `Deserialize` and nothing marked. Measured 17's hunt found the
+   shape in 65 of 97 merge-package rows, and its replay did not count it. **Recommendation:**
+   measure what marking every function that calls a deserializing entry point with no turbofish,
+   in a file that names T\*, adds over the 25 replays. Decide on that number.
 
 ## Dependencies
 
