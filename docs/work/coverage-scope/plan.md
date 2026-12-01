@@ -41,6 +41,10 @@ git -C ~/repos/cargo-mutants worktree add ~/repos/cargo-mutants-wt-cvsx -b feat/
 cd ~/repos/cargo-mutants-wt-cvsx && graft build
 ```
 
+**Departure, Batch A: the worktree is `~/repos/cargo-mutants-wt-cvs`.** The orchestrator reused
+the docs worktree, on branch `feat/cvs-2-coverage-scope` cut from `omnith/main` at `3449b4d`. Read
+`cvs` wherever this plan says `cvsx`.
+
 - Prefix every Bash call with `cd ~/repos/cargo-mutants-wt-cvsx &&`. The shell's working directory
   resets between calls.
 - Every cargo command runs with `CARGO_TARGET_DIR=~/repos/cargo-mutants-wt-cvsx/target`. Never
@@ -152,14 +156,14 @@ Kane approved installing `rust-src` on the gate machines on 2026-12-01, on the c
 probe passes first. **Do not run `rustup component add`.** `jast-platform` installs the component
 in its own item, after this probe.
 
-- [ ] **Step 1: look for the library.**
+- [x] **Step 1: look for the library.**
 
 ```
 rustc -vV | head -1
 ls -d "$(rustc --print sysroot)/lib/rustlib/src/rust/library"; echo "exit:$?"
 ```
 
-- [ ] **Step 2: when it exists, find `len`, `write` and `push`** by the scan's own rule, a
+- [x] **Step 2: when it exists, find `len`, `write` and `push`** by the scan's own rule, a
   word-bounded `fn <name>`:
 
 ```
@@ -169,7 +173,7 @@ for name in len write push; do
 done
 ```
 
-- [ ] **Step 3: measure the share of method names the caller rule can resolve**, in a consumer
+- [x] **Step 3: measure the share of method names the caller rule can resolve**, in a consumer
   package the orchestrator names, such as `jast-platform`'s `apps/backend-core/src`. A name counts
   when the package defines it once and `std` does not define it:
 
@@ -194,7 +198,12 @@ library is absent, record that. Absent is the behaviour Task 11's second test co
 only that the directory exists and that three names are in it.** The ratio says how much of the
 caller rule the component buys.
 
-- [ ] **Step 4: record design Measured 19** in `design.md` → `## Measured`, dated, with the
+**Departure, Batch A: the library was absent, and Steps 2 and 3 ran anyway.** They read the
+`rust-src` 1.100.1 archive from the channel manifest, hash-checked, as data in a scratch
+directory. The toolchain was not changed. The consumer was `jast-platform`'s
+`apps/backend-core/src` at `3837b261`. Design Measured 19 has the result.
+
+- [x] **Step 4: record design Measured 19** in `design.md` → `## Measured`, dated, with the
   commands and their output, then commit:
 
 ```

@@ -27,7 +27,7 @@ skips the parts of the front half that the map already answers.
 
 ## Measured
 
-All entries 2026-12-01. Entries 1 to 14 were read at `16fb08b` in `~/repos/cargo-mutants-wt-cvs`,
+Entries 1 to 18 are dated 2026-12-01 and entry 19 2026-12-02. Entries 1 to 14 were read at `16fb08b` in `~/repos/cargo-mutants-wt-cvs`,
 which is the rev `jast-platform` pins. `R=16fb08b`. Entries 15 to 17 ran outside the fork.
 
 **1. Coverage is collected per test, held in memory, and deleted.** It is a set of functions per
@@ -452,6 +452,62 @@ container literal, a `Build::new` parameter that container closure covers, and a
 It is covered today only because the helper `sample_user() -> PortalUser` names a T\* type.
 Part 2's rule 3 marks the shape itself.
 
+**19. Probe (c): `rust-src` passes both steps, read from the component's own archive. The caller
+rule can resolve about five in six of rbp's method names with it, and none without it.**
+Measured 2026-12-02 on Kane's machine. The sysroot still has no library, as Measured 14 found.
+Only one toolchain is installed:
+
+```
+$ rustc -vV | head -1
+rustc 1.100.1 (20ddd0171 2026-11-25)
+$ ls -d "$(rustc --print sysroot)/lib/rustlib/src/rust/library"; echo "exit:$?"
+ls: /Users/kanebruce/.rustup/toolchains/1.100.1-aarch64-apple-darwin/lib/rustlib/src/rust/library: No such file or directory
+exit:1
+$ ls /Users/kanebruce/.rustup/toolchains/
+1.100.1-aarch64-apple-darwin/
+```
+
+The toolchain was not changed. Steps 2 and 3 read the archive that `rustup component add rust-src`
+installs for this toolchain, as data in a scratch directory. The channel manifest names it, and its
+commit is the active rustc's:
+
+```
+$ curl -sS -A jast-rbp-dependency-check -O https://static.rust-lang.org/dist/channel-rust-1.100.1.toml
+$ grep -A9 '^\[pkg.rust-src\]' channel-rust-1.100.1.toml | grep -e version -e xz_
+version = "1.100.1 (20ddd0171 2026-11-25)"
+xz_url = "https://static.rust-lang.org/dist/2026-11-27/rust-src-1.100.1.tar.xz"
+xz_hash = "7fa2b6310c255785f6567c5745b38a7c75070703f777d0c8c53a867019b31128"
+$ shasum -a 256 rust-src-1.100.1.tar.xz
+7fa2b6310c255785f6567c5745b38a7c75070703f777d0c8c53a867019b31128  rust-src-1.100.1.tar.xz
+$ L=<extracted>/rust-src-1.100.1/rust-src/lib/rustlib/src/rust/library
+```
+
+Step 2, the scan's own word-bounded `fn <name>`, counts files:
+
+```
+$ for name in len write push; do printf '%s ' "$name"; grep -rlwE --include='*.rs' "fn $name" "$L" | wc -l; done
+len      104
+write      136
+push       20
+```
+
+Step 3 ran the plan's script (Task 1, Step 3) over `jast-platform`'s `apps/backend-core/src` at
+`3837b261`. A second run of the same script printed what the `std` exclusion removes:
+
+```
+$ python3 -I - "$L" ~/repos/om-jastusa/remote-build-platform-v2/apps/backend-core/src <<'EOF' ...
+2879 of 3404 names: defined once, not in std
+56027 std names; 2966 package names defined once; 87 of those also in std
+```
+
+So `std` removes 87 of the 2966 names the package defines once. That is about 3%. Without the
+library, every method call is ambiguous, so the rule resolves 0 of them. The count includes test
+function names, because the script reads every `fn`.
+
+**What this proves and what it does not.** The archive is the file set the component installs. It
+is not the component installed. The scan reads the sysroot path, so `jast-platform` runs Steps 1
+to 3 again on its gate machine after it installs the component.
+
 ### rbp's citations of this fork at `16fb08b`
 
 Every other citation in rbp's design resolves at `16fb08b`. These do not:
@@ -548,13 +604,13 @@ name, and both can hold `tests::it_works` (the plan review's `twin` probe crate)
 no test lacked a profile (`NoProfile`), no mutant's file went unobserved (`FileNotObserved`), and
 coverage linked every confirm-path killer to the mutant it killed. Part 2 reads it.
 
-**Probes.** Two ran on 2026-12-01 (Measured 15 and 16). The third runs first in the plan (Task 1):
+**Probes.** Two ran on 2026-12-01 (Measured 15 and 16). The third ran on 2026-12-02 (Measured 19):
 
 | Probe | Found | So |
 |---|---|---|
 | (a) derives | no derived impl has coverage, with or without `-skip-expansions` | a derived type resolves by the type-name rule (Part 2), never by extent |
 | (b) `macro_rules!` | a function that an item-position invocation generates has its regions in the definition. An expression-position invocation's regions are at its call site | Part 3 |
-| (c) `rust-src` | not run yet | with `<sysroot>/lib/rustlib/src/rust/library` present, the method-caller rule reads `std`'s method names from it. Without it, every method call is ambiguous, and `scope.method_callers` says why |
+| (c) `rust-src` | the component's archive holds `len`, `write` and `push`. In rbp's `backend-core`, 2879 of 3404 method names are defined once and not in `std` | with `<sysroot>/lib/rustlib/src/rust/library` present, the method-caller rule reads `std`'s method names from it. Without it, every method call is ambiguous, and `scope.method_callers` says why |
 
 `PROBED`, a `const`, holds (b)'s result. Its doc cites Measured 16. Tests inject other values, so
 every branch is tested. **This part planned (a) as the selector of per-derive extent rules.
