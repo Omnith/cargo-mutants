@@ -47,9 +47,9 @@ pub(crate) fn named_files(
         let file_dir = Utf8Path::new(path).parent().map_or("", Utf8Path::as_str);
         let mut literals = Vec::new();
         string_literals(tokens, &mut literals);
-        for literal in literals
+        for (literal, _line) in literals
             .iter()
-            .filter(|l| Utf8Path::new(l).extension() == Some("rs"))
+            .filter(|(l, _)| Utf8Path::new(l).extension() == Some("rs"))
         {
             let relative = literal.trim_start_matches('/');
             for base in [file_dir, package_dir, ""] {
@@ -64,14 +64,15 @@ pub(crate) fn named_files(
     named
 }
 
-/// Collect the values of string literals, including raw strings, in `tokens`.
-fn string_literals(tokens: TokenStream, literals: &mut Vec<String>) {
+/// Collect the values of string literals, including raw strings, in `tokens`, each with
+/// the line it starts on, from 1.
+pub(crate) fn string_literals(tokens: TokenStream, literals: &mut Vec<(String, usize)>) {
     for token in tokens {
         match token {
             TokenTree::Group(group) => string_literals(group.stream(), literals),
             TokenTree::Literal(literal) => {
                 if let Ok(lit) = syn::parse_str::<syn::LitStr>(&literal.to_string()) {
-                    literals.push(lit.value());
+                    literals.push((lit.value(), literal.span().start().line));
                 }
             }
             TokenTree::Ident(_) | TokenTree::Punct(_) => (),
@@ -81,7 +82,7 @@ fn string_literals(tokens: TokenStream, literals: &mut Vec<String>) {
 
 /// Resolve `.` and `..` in a relative path, returning it with `/` separators and no
 /// leading `/`, or `None` if it goes above the root.
-fn normalize(path: &str) -> Option<String> {
+pub(crate) fn normalize(path: &str) -> Option<String> {
     let mut parts: Vec<&str> = Vec::new();
     for part in path.split(['/', '\\']) {
         match part {

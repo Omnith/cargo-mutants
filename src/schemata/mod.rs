@@ -41,7 +41,7 @@ mod generate;
 mod jobs;
 mod markers;
 mod plan;
-mod reads;
+pub(crate) mod reads;
 pub(crate) mod replay;
 mod run;
 

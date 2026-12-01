@@ -13,6 +13,7 @@ pub(crate) mod diff;
 pub(crate) mod displace;
 pub(crate) mod foreign;
 pub(crate) mod lines;
+pub(crate) mod literals;
 pub(crate) mod paths;
 pub(crate) mod resolve;
 pub(crate) mod select;

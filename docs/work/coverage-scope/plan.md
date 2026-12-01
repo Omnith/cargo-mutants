@@ -3544,7 +3544,7 @@ git commit -m 'Select the mutants whose plans hold a marked test, and run every 
 
 **Files:** create `src/scope/literals.rs`. Modify `src/schemata/reads.rs`, `src/scope/resolve.rs`.
 
-- [ ] **Step 1: write the failing tests** in `resolve.rs`'s `mod test`.
+- [x] **Step 1: write the failing tests** in `resolve.rs`'s `mod test`.
 
 ```rust
 #[test]
@@ -3605,10 +3605,13 @@ fn a_changed_file_runs_full_when_no_literal_names_it_a_build_script_names_it_or_
 }
 ```
 
-- [ ] **Step 2: watch them fail.** Filter `test(/scope::resolve::a_(literal|changed_file)/)`.
-  Expected count: 2.
+- [x] **Step 2: watch them fail.** Filter `test(/scope::resolve::a_(literal|changed_file)/)`.
+  Expected count: 2. Batch F: that filter matched 0, because the tests are under
+  `scope::resolve::test::`. `test(/scope::resolve::test::a_(literal|changed_file)/)` matched 2. Both
+  failed: the first at `resolve.rs:1706`, `left: {}`, and the second at `resolve.rs:1726`,
+  `left: None`, `right: Some("unnamed_package_file")`.
 
-- [ ] **Step 3: implement.** In `reads.rs`, `string_literals` returns each literal with its line.
+- [x] **Step 3: implement.** In `reads.rs`, `string_literals` returns each literal with its line.
   `named_files` keeps its behaviour and its tests. In `literals.rs`, generalize it (design
   Measured 10): a literal names a changed path when, joined to the literal's file's directory,
   its package directory or the tree root, it equals the path or a directory that holds it. The
@@ -3638,7 +3641,18 @@ fn a_changed_file_runs_full_when_no_literal_names_it_a_build_script_names_it_or_
 //! because the script's output reaches every test.
 ```
 
-- [ ] **Step 4: watch them pass. Step 5: commit.**
+**Departures, Batch F, Task 14.**
+
+| Departure | Why |
+|---|---|
+| `schemata::reads` is `pub(crate)`, with `string_literals` and `normalize`. The commit includes `src/schemata/mod.rs` | `literals.rs` reads literals with the same scanner and normalizes with the same rule |
+| `Literal` keeps the paths a literal can name, joined to its file's directory, its package's directory and the tree root, each without those that equal one of the three. `literals::literals` reads every base file once per resolution, on the first changed file that isn't Rust | one scan, not one per changed path |
+| A literal resolves by the item that holds it at the base: a function marks itself; a `const`, `static` or other named item marks the functions that name it, through its derived names; a `macro_rules!` definition marks the functions that invoke it. Any other line marks the functions of its module, such as `#![doc = include_str!("../README.md")]` | "as a changed line would" names `item_at` only. A literal outside a function still needs a mark that reaches tests |
+| A `.rs` file is not Rust here when neither the base reaches its base path nor the head reaches its path | a file a crate root reaches on one side is code |
+| A file no literal names runs full when either tree's `package_of` holds it | the base and the head have the same crate roots |
+
+- [x] **Step 4: watch them pass. Step 5: commit.** Batch F: 2 passed. The `scope::`, coverage map
+  and `reads::` filter: 62 passed.
 
 ```
 cargo fmt --all && cargo clippy --all-targets --all-features -- -D warnings

@@ -1,6 +1,7 @@
 //! Resolve each line a diff changes to the functions whose tests it marks.
 
 use std::collections::BTreeSet;
+use std::iter::once;
 use std::mem::discriminant;
 
 use camino::{Utf8Path, Utf8PathBuf};
@@ -8,6 +9,7 @@ use camino::{Utf8Path, Utf8PathBuf};
 use super::callers;
 use super::diff::{Changes, FileChange};
 use super::displace::Displacement;
+use super::literals::{self, Literal};
 use super::tree::{Item, ItemKind, MacroItem, Refers, Tree};
 use super::typename::{self, TypeKey};
 use super::{ForeignNames, FullInput, Probed};
@@ -100,6 +102,7 @@ pub(crate) fn resolve(
         resolved: BTreeSet::new(),
         derived: BTreeSet::new(),
         displacement: None,
+        literals: None,
     };
     for change in &changes.files {
         if let Err(input) = resolver.file(change) {
@@ -150,14 +153,20 @@ struct Resolver<'a> {
     derived: BTreeSet<TypeKey>,
     /// The base indexed for the displacement shapes, once a new item needs it.
     displacement: Option<Displacement<'a>>,
+    /// The base's string literals, once a changed file that isn't Rust needs them.
+    literals: Option<Vec<Literal>>,
 }
 
 impl<'a> Resolver<'a> {
     /// Resolve the lines one file's diff changes.
     fn file(&mut self, change: &FileChange) -> Result<(), FullInput> {
-        // Only Rust files resolve here. Task 14 adds the others.
-        if change.path.extension() != Some("rs") {
-            return Ok(());
+        // A `.rs` file no crate root reaches is not code, so it resolves as data does.
+        let reached = self
+            .base
+            .reaches(change.base_path.as_ref().unwrap_or(&change.path))
+            || self.head.reaches(&change.path);
+        if change.path.extension() != Some("rs") || !reached {
+            return self.not_rust(change);
         }
         if let Some(base_path) = &change.base_path
             && *base_path != change.path
@@ -179,6 +188,94 @@ impl<'a> Resolver<'a> {
             self.line(Side::Head, &change.path, line)?;
         }
         Ok(())
+    }
+
+    /// Resolve a changed file that isn't Rust, or a `.rs` file no crate root reaches, at
+    /// its path and at its base path (design, Part 4).
+    ///
+    /// A build input runs every mutant. Otherwise each literal that names the file marks
+    /// what holds it, unless it is in a build script, which runs every mutant. A file no
+    /// literal names runs every mutant inside a package, and marks nothing outside one.
+    fn not_rust(&mut self, change: &FileChange) -> Result<(), FullInput> {
+        let base_path = change
+            .base_path
+            .as_ref()
+            .filter(|path| **path != change.path);
+        for path in once(&change.path).chain(base_path) {
+            let file = path.to_string();
+            if literals::is_build_input(path) {
+                return Err(FullInput::BuildInput { file });
+            }
+            let base = self.base;
+            let naming = self
+                .literals
+                .get_or_insert_with(|| literals::literals(base))
+                .iter()
+                .filter(|literal| literal.names(path))
+                .map(|literal| (literal.file.clone(), literal.line))
+                .collect::<Vec<_>>();
+            if naming.is_empty() {
+                if base.package_of(path).is_some() || self.head.package_of(path).is_some() {
+                    return Err(FullInput::UnnamedPackageFile { file });
+                }
+                continue;
+            }
+            for (literal_file, line) in naming {
+                if base
+                    .crate_of(&literal_file)
+                    .is_some_and(|krate| krate.build_script)
+                {
+                    return Err(FullInput::BuildScript { file });
+                }
+                self.literal(&literal_file, line, &file);
+            }
+        }
+        Ok(())
+    }
+
+    /// Mark what holds the literal at `line` of `file`, which names the changed `path`:
+    /// its function, what names its const or static, or else the functions of its module.
+    fn literal(&mut self, file: &Utf8Path, line: usize, path: &str) {
+        let why = Why::Literal(path.to_owned());
+        let base = self.base;
+        let item = base.item_at(file, line);
+        match item.map(|item| (item, &item.kind)) {
+            Some((item, ItemKind::Function { .. })) => {
+                self.marks.insert((
+                    Target::Function {
+                        file: file.to_owned(),
+                        path: item.path.clone(),
+                    },
+                    why,
+                ));
+            }
+            Some((_, ItemKind::Named { name, refers })) => {
+                let names = self.names_from(name, matches!(refers, Refers::Value { .. }));
+                self.mark_naming(&names, &why);
+            }
+            Some((
+                _,
+                ItemKind::Macro(MacroItem {
+                    name,
+                    definition: true,
+                    ..
+                }),
+            )) => {
+                self.mark_naming(&BTreeSet::from([format!("{name}!")]), &why);
+            }
+            _ => {
+                let module = item.map_or("", |item| item.module.as_str());
+                for function in base.functions_in(file, module) {
+                    self.marks.insert((
+                        Target::Function {
+                            file: file.to_owned(),
+                            path: function.path.clone(),
+                        },
+                        why.clone(),
+                    ));
+                }
+            }
+        }
     }
 
     /// Resolve one changed line of `file`, read on `side`.
@@ -1686,5 +1783,72 @@ mod test {
             set(["src/lib.rs: Named::name", "none-plan mutants in ."])
         );
         assert_eq!(resolution.why("src/lib.rs: Named::name"), ["displaced 1"]);
+    }
+
+    #[test]
+    fn a_literal_naming_a_changed_file_or_its_directory_marks_the_function_that_holds_it() {
+        let lib = indoc! {r#"
+            pub fn greeting() -> &'static str {
+                include_str!("../data/greeting.txt")
+            }
+            pub fn data_dir() -> &'static str {
+                "data"
+            }
+            pub fn other() -> u32 { 1 }
+        "#};
+        let resolution = resolved(
+            &[("src/lib.rs", lib), ("data/greeting.txt", "hello\n")],
+            &[("src/lib.rs", lib), ("data/greeting.txt", "hi\n")],
+        );
+        assert_eq!(
+            resolution.marked(),
+            set(["src/lib.rs: data_dir", "src/lib.rs: greeting"])
+        );
+        assert_eq!(
+            resolution.why("src/lib.rs: greeting"),
+            ["literal data/greeting.txt"]
+        );
+    }
+
+    #[test]
+    fn a_changed_file_runs_full_when_no_literal_names_it_a_build_script_names_it_or_the_build_reads_it()
+     {
+        let lib = "pub fn a() -> u32 { 1 }\n";
+        // Literals that normalize to the tree root, the package or the file's own directory
+        // name no path.
+        let roots = "pub fn a() -> u32 { 1 }\npub fn blank() -> &'static str { \"\" }\npub fn here() -> &'static str { \".\" }\npub fn up() -> &'static str { \"..\" }\n";
+        let inside = resolved(
+            &[("p/src/lib.rs", roots), ("p/data/unnamed.txt", "1\n")],
+            &[("p/src/lib.rs", roots), ("p/data/unnamed.txt", "2\n")],
+        );
+        assert_eq!(inside.full(), Some("unnamed_package_file"));
+        let build = "fn main() {\n    let _ = std::fs::read_to_string(\"schema/v1.txt\");\n}\n";
+        let named_by_build_script = resolved(
+            &[
+                ("p/src/lib.rs", lib),
+                ("p/build.rs", build),
+                ("p/schema/v1.txt", "1\n"),
+            ],
+            &[
+                ("p/src/lib.rs", lib),
+                ("p/build.rs", build),
+                ("p/schema/v1.txt", "2\n"),
+            ],
+        );
+        assert_eq!(named_by_build_script.full(), Some("build_script"));
+        // A literal that names a build input does not turn it into one mark.
+        let names_the_lock =
+            "pub fn lock() -> &'static str { include_str!(\"../../Cargo.lock\") }\n";
+        let lock = resolved(
+            &[("p/src/lib.rs", names_the_lock), ("Cargo.lock", "a\n")],
+            &[("p/src/lib.rs", names_the_lock), ("Cargo.lock", "b\n")],
+        );
+        assert_eq!(lock.full(), Some("build_input"));
+        let outside = resolved(
+            &[("p/src/lib.rs", lib), ("docs/notes.md", "1\n")],
+            &[("p/src/lib.rs", lib), ("docs/notes.md", "2\n")],
+        );
+        assert_eq!(outside.full(), None);
+        assert_eq!(outside.marked(), BTreeSet::new());
     }
 }
