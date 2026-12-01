@@ -9,6 +9,7 @@
 //! See `docs/work/coverage-scope/design.md`.
 
 pub(crate) mod diff;
+pub(crate) mod lines;
 #[cfg(test)]
 mod test_util;
 pub(crate) mod tree;

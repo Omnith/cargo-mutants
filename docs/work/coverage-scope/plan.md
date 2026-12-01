@@ -1549,7 +1549,7 @@ git commit -m 'Read both sides of a diff, every file included' -- src/scope/diff
 
 **Files:** create `src/scope/lines.rs`.
 
-- [ ] **Step 1: write the interface.**
+- [x] **Step 1: write the interface.**
 
 ```rust
 /// How a file's lines when the map was collected, at C, correspond to its lines at the
@@ -1566,7 +1566,7 @@ Option<usize>`: C's line, or `None` for a line inserted or changed since C. `bas
 `changed_base_lines() -> &BTreeSet<usize>`: every B line with no C counterpart, and both B lines
 around each deletion, so a span that held a deleted line counts as changed.
 
-- [ ] **Step 2: write the failing test.** This is pure computation, so it pins known values.
+- [x] **Step 2: write the failing test.** This is pure computation, so it pins known values.
 
 ```rust
 #[test]
@@ -1585,13 +1585,16 @@ fn line_map_pairs_unchanged_lines_across_an_insertion_and_a_deletion() {
 }
 ```
 
-- [ ] **Step 3: watch it fail.** `cargo nextest run --all-features -E 'test(/scope::lines::/)'`.
+- [x] **Step 3: watch it fail.** `cargo nextest run --all-features -E 'test(/scope::lines::/)'`.
   Expected count: 1.
 
-- [ ] **Step 4: implement** with `similar::capture_diff_slices` over the map's hashes and
+- [x] **Step 4: implement** with `similar::capture_diff_slices` over the map's hashes and
   `line_hashes(base_text)`. `similar` is already a dependency (design Measured 12).
 
-- [ ] **Step 5: watch it pass. Step 6: commit.**
+**Batch C, Task 7.** RED at `lines.rs:62`, `left: None`, `right: Some(1)`, against a stub that
+paired no lines. GREEN: 1 passed. No departure.
+
+- [x] **Step 5: watch it pass. Step 6: commit.**
 
 ```
 cargo fmt --all && cargo clippy --all-targets --all-features -- -D warnings
