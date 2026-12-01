@@ -174,6 +174,15 @@ pub struct Options {
 
     /// Which tests run for each mutant, with a schema.
     pub test_selection: Choice<TestSelection>,
+
+    /// The command-line arguments that shape which mutants exist and which tests run,
+    /// as a coverage map records them (see `schemata::coverage::map::shaping_arguments`).
+    // not `expect`: under `--all-targets` the expectation is unfulfilled.
+    #[allow(
+        dead_code,
+        reason = "read once a run that collected coverage writes the map"
+    )]
+    pub shaping_arguments: Vec<String>,
 }
 
 /// The value of an option that cargo-mutants might not be able to honor, and whether
@@ -461,6 +470,8 @@ impl Options {
                 config.test_selection,
                 TestSelection::Auto,
             ),
+            // `main` sets them from the command line's matches, which `args` has lost.
+            shaping_arguments: Vec::new(),
         };
         if let Some(jobs) = options.jobs
             && jobs > 8

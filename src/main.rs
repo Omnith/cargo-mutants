@@ -79,6 +79,7 @@ use crate::{
     package::Package,
     scenario::Scenario,
     schemata::coverage::collect::LlvmTools,
+    schemata::coverage::map::shaping_arguments,
     shard::Shard,
     source::SourceFile,
     visit::walk_file,
@@ -618,7 +619,8 @@ fn main() -> Result<ExitCode> {
     };
     debug!(?config);
     debug!(?args.features);
-    let options = Options::new(&args, &config)?;
+    let mut options = Options::new(&args, &config)?;
+    options.shaping_arguments = shaping_arguments(&arg_matches, workspace.root());
     debug!(?options);
     let package_filter = if !args.mutate_packages.is_empty() {
         PackageFilter::explicit(&args.mutate_packages)

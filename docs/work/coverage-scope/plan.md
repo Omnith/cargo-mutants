@@ -218,7 +218,7 @@ git commit -m 'Record the rust-src probe' -- docs/work/coverage-scope/design.md
 `pub(crate) mod map;`, `Isolated` derives `Deserialize`), `src/span.rs` (`Span` and
 `LineColumn` derive `Deserialize`).
 
-- [ ] **Step 1: write the module's interface.** These types are the `coverage.json` contract, so
+- [x] **Step 1: write the module's interface.** These types are the `coverage.json` contract, so
   they are verbatim. Module doc:
 
 ```rust
@@ -446,7 +446,7 @@ Add, under `#[cfg(test)]`, `impl CoverageMap { pub(crate) fn empty() -> Coverage
 adds, other strings, vectors and maps empty, zero numbers, `None` options, and `Machine` with
 `logical_cpus: 1`. Tests in later tasks build maps from it.
 
-- [ ] **Step 2: write the failing tests** in `map.rs`'s `mod test`.
+- [x] **Step 2: write the failing tests** in `map.rs`'s `mod test`.
 
 ```rust
 #[test]
@@ -561,10 +561,12 @@ format: two spellings are equal, and a change to a shaping argument is not. It l
 until the plan review. That was wrong:** clap refuses the unknown flag, so the test panicked and
 Batch A's count could not hold. Task 15 adds the flag to this test.
 
-- [ ] **Step 3: watch them fail.** `cargo nextest run --all-features -E 'test(/coverage::map::/)'`.
+- [x] **Step 3: watch them fail.** `cargo nextest run --all-features -E 'test(/coverage::map::/)'`.
   Expected: they do not compile, on the missing functions. Expected count once they compile: 6.
+  Batch A saw `error[E0425]: cannot find function `fnv1a64` in this scope`, and the missing
+  `Deserialize` on `Span` and `Isolated`.
 
-- [ ] **Step 4: implement.** In `map.rs`, below the types.
+- [x] **Step 4: implement.** In `map.rs`, below the types.
   - `fnv1a64`: the published FNV-1a 64 algorithm, offset basis `0xcbf29ce484222325`, prime
     `0x100000001b3`. Name both constants with a comment that cites the FNV specification. Not
     `std::hash`: its output is not stable across Rust versions.
@@ -589,9 +591,27 @@ Batch A's count could not hold. Task 15 adds the flag to this test.
     holds (`main.rs:712-721`) and passes them in `Options`.
   - `Span`, `LineColumn` and `Isolated` derive `Deserialize`.
 
-- [ ] **Step 5: watch them pass.** Same command. Expected: 6 passed.
+**Departures, Batch A.**
 
-- [ ] **Step 6: commit.**
+| Departure | Why |
+|---|---|
+| The drop list is `NOT_SHAPING` in `map.rs`. It has `emit_diffs` for `diff`, and leaves out `exclude_package` and `base_coverage` | `--diff`'s id is `emit_diffs`. `Args` has no `exclude_package`. `base_coverage` arrives in Task 15, which adds it to the list |
+| `NOT_SHAPING` adds `all_logs`, `annotations`, `line_col`, `jobserver`, `jobserver_tasks` and `sharding` | the first three change only output, the next two only speed, and `sharding` only which shard a run takes |
+| An added test, `every_argument_shaping_arguments_drops_is_an_argument`. Task 2's count is 7 | a misspelled id drops nothing. This plan's own list had three. Watched it fail with `"diff"` in the list |
+| The shaping test's `assert!(!base.is_empty())` is `assert_ne!(base, Vec::<String>::new())` | clippy 1.100's `assert_is_empty` refuses the first. The assertion is the same |
+| The shared walk is `fail_fast::given_arguments`, which returns `GivenArgument`. `Rerun::new` and `shaping_arguments` both read it | the plan named the sharing, not the names |
+| `--manifest-path` is written relative only when its canonical path is under the canonical root. Otherwise it is kept as given. An argument with no long name is kept as `--<id>=<value>` | the plan did not say |
+| `#[expect(dead_code)]` on `mod map`, and `#[allow(dead_code)]` on `Options::shaping_arguments`, each with its reason. `#[expect(clippy::large_enum_variant)]` on `MapRead` | nothing outside the tests reads the map before Batch B. Measured under `--all-targets`: `expect` holds on the module and is unfulfilled on the field. The module's `expect` fails clippy once every item is used, which is the signal to remove it |
+
+**Clippy fails at `3449b4d` on clippy 1.100, and Batch A did not fix it.** `assert_is_empty` fires at
+17 sites in code this branch did not touch, and `decision.rs:172`'s `#[expect]` is unfulfilled. The
+crate's `#![warn(clippy::pedantic)]` overrides a command-line `-A`. Batch A's own code adds no clippy
+error.
+
+- [x] **Step 5: watch them pass.** Same command. Expected: 6 passed. Batch A: 7 passed, with the
+  added test below.
+
+- [x] **Step 6: commit.**
 
 ```
 cargo fmt --all && cargo clippy --all-targets --all-features -- -D warnings
@@ -3800,7 +3820,8 @@ fn a_map_that_differs_from_this_run_in_what_shapes_a_plan_runs_full() {
 
 Add `"--base-coverage", "m.json"` to the respelled argv of Task 2's
 `shaping_arguments_ignore_the_binary_path_and_the_spelling_and_keep_what_shapes_the_run`, now that
-the flag exists.
+the flag exists. Add `"base_coverage"` to `NOT_SHAPING` in `map.rs` in the same step: Batch A left it
+out, because `every_argument_shaping_arguments_drops_is_an_argument` refuses an id `Args` lacks.
 
 - [ ] **Step 3: watch them fail.** Filters
   `test(/^(base_coverage_|coverage_scope_(list|run_reports))/)`, expected count 6, and

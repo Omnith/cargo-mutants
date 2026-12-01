@@ -30,13 +30,18 @@ pub(crate) mod collect;
 pub(crate) mod decision;
 mod listing;
 pub(crate) mod llvm;
+#[expect(
+    dead_code,
+    reason = "unused until a run writes the map and `--base-coverage` reads it"
+)]
+pub(crate) mod map;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use itertools::Itertools;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tracing::warn;
 
 use self::llvm::MappedFunction;
@@ -141,7 +146,7 @@ pub(crate) struct TestCase {
 }
 
 /// The result of running one test by itself on the unmutated tree.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Isolated {
     Passed,

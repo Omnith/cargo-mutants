@@ -199,6 +199,67 @@ const NOT_REPEATED: &[&str] = &[
     "version",
 ];
 
+/// One argument given on the command line, read back from the parsed matches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GivenArgument {
+    /// Its clap id in [`Args`], such as `in_diff`.
+    pub id: String,
+    /// Its long name, without the dashes, if it has one.
+    pub long: Option<String>,
+    /// True for an option that takes values, false for a flag.
+    pub takes_values: bool,
+    /// True for the arguments given after `--`, which go to `cargo test`.
+    pub after_dashes: bool,
+    /// Its values as given, in order. Empty for a flag.
+    pub values: Vec<String>,
+}
+
+impl GivenArgument {
+    /// `values` written as this option, one form for every spelling: `--long=value` for
+    /// each value, or `--long` for a flag. `None` for an argument with no long name or
+    /// one given after `--`.
+    pub fn written(&self, values: &[String]) -> Option<Vec<String>> {
+        if self.after_dashes {
+            return None;
+        }
+        let long = self.long.as_deref()?;
+        Some(if self.takes_values {
+            values
+                .iter()
+                .map(|value| format!("--{long}={value}"))
+                .collect()
+        } else {
+            vec![format!("--{long}")]
+        })
+    }
+}
+
+/// The arguments given on the command line in `matches`, the `mutants` subcommand's
+/// matches, in the order [`Args`] declares them. An argument set only by a default or
+/// an environment variable is not among them.
+pub(crate) fn given_arguments(matches: &ArgMatches) -> Vec<GivenArgument> {
+    Args::command()
+        .get_arguments()
+        .filter(|arg| matches.value_source(arg.get_id().as_str()) == Some(ValueSource::CommandLine))
+        .map(|arg| {
+            let id = arg.get_id().as_str();
+            GivenArgument {
+                id: id.to_owned(),
+                long: arg.get_long().map(str::to_owned),
+                takes_values: arg.get_action().takes_values(),
+                after_dashes: arg.is_last_set(),
+                values: matches
+                    .get_raw_occurrences(id)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|value| value.to_string_lossy().into_owned())
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
 /// Name of the directory, within the run's `mutants.out`, in which reruns write their
 /// own `mutants.out`.
 const RERUN_OUTPUT_DIR: &str = "rerun";
@@ -227,33 +288,19 @@ impl Rerun {
             output: Some(run_output.join(RERUN_OUTPUT_DIR)),
             ..Rerun::default()
         };
-        for arg in Args::command().get_arguments() {
-            let id = arg.get_id().as_str();
-            if NOT_REPEATED.contains(&id)
-                || matches.value_source(id) != Some(ValueSource::CommandLine)
-            {
+        for arg in given_arguments(matches) {
+            if NOT_REPEATED.contains(&arg.id.as_str()) {
                 continue;
             }
-            let values = matches
-                .get_raw_occurrences(id)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .map(|value| value.to_string_lossy().into_owned());
-            if arg.is_last_set() {
-                rerun.cargo_test_args.extend(values);
-                continue;
-            }
-            let Some(long) = arg.get_long() else {
-                debug!(id, "Not repeating an option without a long name in reruns");
-                continue;
-            };
-            if arg.get_action().takes_values() {
-                rerun
-                    .options
-                    .extend(values.map(|value| format!("--{long}={value}")));
+            if arg.after_dashes {
+                rerun.cargo_test_args.extend(arg.values);
+            } else if let Some(words) = arg.written(&arg.values) {
+                rerun.options.extend(words);
             } else {
-                rerun.options.push(format!("--{long}"));
+                debug!(
+                    id = arg.id,
+                    "Not repeating an option without a long name in reruns"
+                );
             }
         }
         rerun
