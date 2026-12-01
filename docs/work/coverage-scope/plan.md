@@ -2977,7 +2977,7 @@ git commit -m 'Mark the targets a new item takes over, by the three displacement
 **Files:** create `src/scope/select.rs`. Modify `src/scope/mod.rs` (`Reason`, `Because`, the rest
 of `FullInput`).
 
-- [ ] **Step 1: write the interface** in `src/scope/mod.rs`. These serialize into
+- [x] **Step 1: write the interface** in `src/scope/mod.rs`. These serialize into
   `schemata.json` and `--list --json`, so they are verbatim.
 
 ```rust
@@ -3081,7 +3081,7 @@ base: &Tree, packages: &Packages) -> Selection`. Under `#[cfg(test)]`,
 `unplanned <item>`, `newly_viable <item>` or `full <kind>`, and
 `Selection::full(&self) -> Option<&'static str>`.
 
-- [ ] **Step 2: write the failing tests** in `select.rs`'s `mod test`.
+- [x] **Step 2: write the failing tests** in `select.rs`'s `mod test`.
 
 ```rust
 /// The tree at the map: `t0` executes `a` and `b`, and `t1` executes `b` and `c`.
@@ -3466,10 +3466,11 @@ candidate is selected, and none has `None` as its rendered reason. Design Part 2
 map, gives the reason: a base file the map does not name is changed on every line. This is the
 fail-closed path. A reader that skipped such a file would select nothing.
 
-- [ ] **Step 3: watch them fail.** Filter `test(/scope::select::/)`. Expected count: 9, and 10
-  with Batch C's added test.
+- [x] **Step 3: watch them fail.** Filter `test(/scope::select::/)`. Expected count: 9, and 10
+  with Batch C's added test. Batch F: 11, with the added test below. All 11 failed against a stub
+  that selected nothing.
 
-- [ ] **Step 4: implement** `select`. Doc comment, verbatim:
+- [x] **Step 4: implement** `select`. Doc comment, verbatim:
 
 ```rust
 /// Select the candidates the change can affect.
@@ -3508,7 +3509,28 @@ under a directory in `packages.depended_on` that no function of the map lies in 
 `UnmappedPackage`. Any other changed file in a package that the map does not name is ignored.
 Each `Displaced` mark gives a `Displaced` reason.
 
-- [ ] **Step 5: watch them pass. Step 6: commit.**
+**Departures, Batch F, Task 13.** RED: all 11 tests failed against a stub `select` that selected
+nothing. The first, `a_changed_function_selects_the_mutants_whose_plans_hold_a_test_that_executed_it`,
+failed at `select.rs:231` with `left: [None, None, None]`. Batch C's carried test failed at
+`select.rs:474`. The added test failed at `select.rs:503`, `left: [None, None, None]`.
+
+| Departure | Why |
+|---|---|
+| An added test, `an_added_derive_selects_the_none_plan_mutants_of_the_packages_that_depend_on_its_type`. A type in `util` gains `#[derive(Default)]`, and `p`, which depends on `util`, has a `none`-plan mutant. After GREEN, a probe that dropped the `dependents` expansion failed it at `select.rs:980`, `left: [None, None, None]`. Reversed by an edit. Task 13's count is 11 | Batch D's `NoneMutants` mark names the type's package only. Design M-6 selects each package that depends on it too |
+| Batch C's carried test is `a_map_that_names_no_file_selects_every_candidate`. It accepts a full selection or a scoped one with every reason set | both select every candidate. A full selection holds no reason per candidate |
+| `Selection::rendered` gives one entry, `full <kind>`, for a full selection | the same |
+| A package the map names holds a file, a function's extent or a mutant of the map. A mark in any other package marks nothing | a map with no files names no file. Files alone dropped every mark of the carried test |
+| A changed file's package is the innermost package directory that holds it, from the base's crate roots and `Packages`. `compile_time` and `depended_on` are read by that directory | the root package's directory is empty, which is a prefix of every path |
+| `Tree::crate_of(file)`: the first crate root that reached a file. The commit includes `tree.rs` | `hunks` finds a build-script file by it, and a marked test's function is found by its crate root and its crate path |
+| A mark that reaches no test in any selection runs full when any selection is incomplete | the selection's doctests may execute it, and nothing says which selection a doctest is in |
+| In an incomplete selection, a mark also reaches each test with `NoProfile` and each test whose target is `rustdoc`. A `rustdoc` test is never looked for in the tree | `binary_identity` names a doctest command's target `rustdoc` |
+| A test that runs as a whole binary, with no name, is found by its crate root alone. Its lines are not checked against the map | it has no function |
+| A mutant's reason is the best of its plan's tests: a rule before a displacement shape, then `Because`'s order, then the item, then the plan's order. An `all` plan takes the best mark that found a function of its selection | the plan states the order of `Because` only |
+| `FullInput` gains `VersionDiffers`, `ArgumentsDiffer`, `ConfigDiffers`, `UnnamedPackageFile` and `BuildInput` here, as Step 1 lists. Tasks 14 and 15 use them | Step 1's list |
+| `#[expect(clippy::similar_names)]` on the verbatim helper `map_of` | it names `text` and `test` |
+
+- [x] **Step 5: watch them pass. Step 6: commit.** Batch F: 11 passed. The `scope::` filter and
+  the coverage map's tests: 56 passed.
 
 ```
 cargo fmt --all && cargo clippy --all-targets --all-features -- -D warnings

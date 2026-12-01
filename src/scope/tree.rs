@@ -45,6 +45,8 @@ struct IndexedFile {
     /// The module path of the file's top level within its crate, if a crate root reaches
     /// it.
     module: Option<Vec<String>>,
+    /// The index in [`Tree::crates`] of the first crate root that reached it.
+    krate: Option<usize>,
     /// Every struct, enum, union and `type` alias outside a function's body.
     types: Vec<TypeDef>,
     /// What each `use` outside a function's body brings in.
@@ -285,9 +287,11 @@ impl Tree {
         let mut files = BTreeMap::new();
         let mut queue: VecDeque<Reach> = crates
             .iter()
-            .map(|krate| Reach {
+            .enumerate()
+            .map(|(index, krate)| Reach {
                 file: krate.root.clone(),
                 module: Some(Vec::new()),
+                krate: Some(index),
                 mod_dir: parent_dir(&krate.root),
                 test: false,
             })
@@ -295,6 +299,7 @@ impl Tree {
         queue.extend(also.iter().map(|file| Reach {
             file: file.clone(),
             module: None,
+            krate: None,
             mod_dir: parent_dir(file),
             test: false,
         }));
@@ -332,6 +337,7 @@ impl Tree {
                 items,
                 cfg_lines,
                 module: reach.module,
+                krate: reach.krate,
                 types,
                 uses,
             };
@@ -485,6 +491,12 @@ impl Tree {
         &self.crates
     }
 
+    /// The crate root that reached `file` first, through its `mod` and `include!` items.
+    /// A file two crates reach is the first one's.
+    pub(crate) fn crate_of(&self, file: &Utf8Path) -> Option<&CrateRoot> {
+        self.crates.get(self.files.get(file)?.krate?)
+    }
+
     /// The package directory of the crate root with the longest prefix of `file`.
     pub(crate) fn package_of(&self, file: &Utf8Path) -> Option<&Utf8Path> {
         self.crates
@@ -502,6 +514,9 @@ struct Reach {
     /// The module path of the file's top level within its crate, or `None` for a file
     /// only a map names.
     module: Option<Vec<String>>,
+    /// The index of the crate root that reached it, or `None` for a file only a map
+    /// names.
+    krate: Option<usize>,
     /// The directory in which an unattributed `mod foo;` at the file's top level looks
     /// for `foo.rs` or `foo/mod.rs`.
     mod_dir: Utf8PathBuf,
@@ -1101,6 +1116,7 @@ impl<'ast> Visit<'ast> for Indexer<'_> {
         self.reached.push(Reach {
             file,
             module: self.child_module(&name),
+            krate: self.reach.krate,
             mod_dir,
             test: test || self.test_depth > 0 || self.reach.test,
         });
@@ -1145,6 +1161,7 @@ impl<'ast> Visit<'ast> for Indexer<'_> {
             self.reached.push(Reach {
                 file,
                 module,
+                krate: self.reach.krate,
                 mod_dir: self.mod_dir().to_owned(),
                 test: self.test_depth > 0 || self.reach.test,
             });
