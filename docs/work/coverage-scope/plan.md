@@ -2964,8 +2964,11 @@ git add src/scope/displace.rs
 git commit -m 'Mark the targets a new item takes over, by the three displacement shapes' -- src/scope/displace.rs src/scope/resolve.rs
 ```
 
-- [ ] **Batch E end:** `df -h /System/Volumes/Data`, then the whole suite. Report counts and each
-  RED line.
+- [x] **Batch E end:** `df -h /System/Volumes/Data`, then the whole suite. Report counts and each
+  RED line. Run at the start of Batch F, at `7abc8c4`, with 16 GiB free: 723 passed, 3 skipped
+  (`#[ignore]`d), 0 failed, `SKIPPED` 0. That is Batch D's 713 and the batch's 10 new tests: 5 in
+  Task 11 and 5 in Task 12, each with its added test. It ran beside rbp's mutation gate with
+  `--test-threads 2`, because that gate was busy for over 30 minutes.
 
 ---
 
