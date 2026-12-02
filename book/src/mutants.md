@@ -115,8 +115,9 @@ generate unviable cases (e.g. `!1.0`, `-false`).
 
 ## Match arms
 
-Entire match arms are deleted in match expressions when a wildcard pattern is present in one of the arms.
-Match expressions without a wildcard pattern would be too prone to unviable mutations of this kind.
+Entire match arms are deleted in match expressions when a wildcard pattern without a guard, `_ =>`, is present in one of the arms.
+Match expressions without such an arm would be too prone to unviable mutations of this kind.
+A guarded wildcard, `_ if cond =>`, does not count, because it does not cover the values of a deleted arm.
 
 ## Match arm guards
 
