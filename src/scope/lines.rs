@@ -15,9 +15,11 @@ pub(crate) struct LineMap {
     /// C's line for each B line, by B's index from 0.
     map_of_base: Vec<Option<usize>>,
     /// B's line for each C line, by C's index from 0.
+    // `allow`, not `expect`: rustc 1.88, the MSRV, counts the read in the dead
+    // `base_line` as a use, so an expectation here is unfulfilled there.
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "no run reads a map line's base line yet")
+        allow(dead_code, reason = "no run reads a map line's base line yet")
     )]
     base_of_map: Vec<Option<usize>>,
     changed: BTreeSet<usize>,
