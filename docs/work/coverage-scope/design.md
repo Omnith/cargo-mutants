@@ -27,7 +27,7 @@ skips the parts of the front half that the map already answers.
 
 ## Measured
 
-Entries 1 to 18 are dated 2026-12-01 and entry 19 2026-12-02. Entries 1 to 14 were read at `16fb08b` in `~/repos/cargo-mutants-wt-cvs`,
+Entries 1 to 18 are dated 2026-12-01 and entries 19 to 21 2026-12-02. Entries 1 to 14 were read at `16fb08b` in `~/repos/cargo-mutants-wt-cvs`,
 which is the rev `jast-platform` pins. `R=16fb08b`. Entries 15 to 17 ran outside the fork.
 
 **1. Coverage is collected per test, held in memory, and deleted.** It is a set of functions per
@@ -537,6 +537,64 @@ So a test binary's source path is read from the artifact messages, keyed by the 
 name with its hash. A library's and a binary's unit tests share a name and differ in hash.
 `replay::test_binary_sources` reads it.
 
+**21. Probe (d): seeding the scratch build from a kept dependency build saves about 1.5% of a
+scoped run's front half. Step (d) is not built.** Measured 2026-12-02 on Kane's machine, at
+`279b4e6`, with that commit's debug binary run by path. The tree is a `git archive` copy of the
+same commit, so no `target/` came with it. Another session's mutation gate ran throughout. Every
+command ran with `CARGO_BUILD_JOBS=4` and `RUST_TEST_THREADS=2`.
+
+The map came from a full run over `src/span.rs`. The scoped runs then took a one-line diff that
+turns `l.column + 1` into `1 + l.column` in `From<proc_macro2::LineColumn>`:
+
+```
+$ cargo-mutants mutants --test-selection=coverage --file src/span.rs -d $COPY
+73 mutants tested in 60m: 66 caught, 7 unviable
+$ cargo-mutants mutants --file src/span.rs --in-diff span.diff --base-coverage coverage.json \
+    [--leak-dirs] -d $COPY
+66 mutants tested in 21m: 65 caught, 1 unviable
+```
+
+The first map run failed its replayed baseline and wrote no map. `proc_macro_tree_is_well_tested`
+failed on `component download failed for rust-src: could not rename 'downloaded' file`: another
+process installed `rust-src` into the same toolchain at that moment. The second run wrote it.
+
+The front half is `wall_seconds` less `mutant_tests_wall_seconds` and `fallback_wall_seconds`, from
+`schemata.json`. The two scoped runs are the same command. Run S1 also leaked its dirs:
+
+| Run | Front half | `check_passes[].seconds` | Build | Baseline | Direct baseline | Collection, its build | Load after (1, 5, 15 min) |
+|---|---|---|---|---|---|---|---|
+| map | 3605 | 16.3, 8.3 | 2.2 | 500.1 | 575.4 | 299.6, 8.6 | 16.50, 26.86, 27.17 |
+| S1 | 856.3 | 18.0, 7.3 | 2.2 | 302.9 | 301.5 | 223.3, 8.2 | 8.01, 11.53, 14.40 |
+| S2 | 873.1 | 14.9, 6.7 | 2.1 | 318.7 | 302.1 | 227.2, 17.7 | 9.38, 10.74, 10.47 |
+
+The map run's front half also held the jobs probe, 2198 s. A scoped run skips it (step (a)).
+
+Only the first check pass compiles dependencies. S1's `schemata-build-1.log` holds 153 `Compiling`
+lines. The coverage copy's `schemata-coverage-list.log` holds 1, because the fork already seeds
+that copy from the baseline build.
+
+**A scoped run cannot be seeded by hand.** The fork sets `CARGO_TARGET_DIR` to each build dir's
+own `target/` (`cargo.rs:341`). `--copy-target` is a shaping argument, and a
+`copy_target` key changes `config_hash`, so either makes the scoped run full. So the probe timed the
+check pass's own command in copies of S1's leaked build dir. Each copy's sources have an mtime of
+now, as `copy_tree` gives them. A seeded copy's `target/` is S1's, copied with its mtimes and
+without `incremental/`, as `copy_target_dir` copies it:
+
+```
+$ CARGO_TARGET_DIR=$D/target cargo test --no-run --profile=mutants \
+    --package=cargo-mutants@27.1.0+omnith.3 --manifest-path $D/Cargo.toml
+cold1   compiling=153  Finished `mutants` profile [unoptimized] target(s) in 21.54s  load=7.73 10.08 10.24
+seeded1 compiling=1    Finished `mutants` profile [unoptimized] target(s) in 8.55s   load=7.39 9.93 10.19
+cold2   compiling=153  Finished `mutants` profile [unoptimized] target(s) in 21.31s  load=7.40 9.77 10.12
+seeded2 compiling=1    Finished `mutants` profile [unoptimized] target(s) in 8.62s   load=7.66 9.75 10.11
+```
+
+Seeding saves 12.8 s of a 21.4 s build, without counting the 405 MB copy of the seed. Against S1
+and S2's front half that is 1.5%, and the threshold was 25%. The front half is the baselines and
+the coverage run: 96% of S1's is the two baselines and the collection's tests. **So step (d) is
+not built, and Open question 4 needs no key.** Re-entry criterion: a consumer whose scoped front
+half is mostly its dependency build, measured the same way.
+
 ### rbp's citations of this fork at `16fb08b`
 
 Every other citation in rbp's design resolves at `16fb08b`. These do not:
@@ -973,9 +1031,9 @@ gate times, run in its item against the pinned rev.
    `type` aliases, and `macro_rules!` that emit a derived type (Part 2, Measured 17). The full
    fallback stays only where T\* cannot be computed. **This question first recommended accepting
    the fallback unmeasured. That was wrong:** it fired on 16 of 25 `core` replays.
-4. **Step (d)'s configuration key.** If its probe passes, the dependency cache needs a place on
-   disk that outlives a run. That is a new key, and the design adds none today.
-   **Recommendation:** decide after the probe, with the probe's output in front of you.
+4. **Step (d)'s configuration key. Answered by the probe on 2026-12-02:** no key. Seeding saves
+   about 1.5% of a scoped run's front half against a 25% threshold, so step (d) is not built
+   (Measured 21).
 5. **A derive outside the companion table that generates a type.** The rule assumes such a derive
    generates impls only. Running full on any derive outside the table would undo Measured 17,
    because `serde`'s and `thiserror`'s derives are outside it. **Recommendation:** keep the

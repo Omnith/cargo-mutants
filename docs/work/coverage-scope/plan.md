@@ -4551,23 +4551,36 @@ git commit -m 'Collect coverage only for changed, new and marked tests in a scop
 Step (d) adds a cache that can go stale. Its gain is the smallest of the four (rbp's design,
 decision 17). This task measures it and builds nothing.
 
-- [ ] **Step 1: measure on this repository.** On a clean copy of the worktree, run
+- [x] **Step 1: measure on this repository.** On a clean copy of the worktree, run
   `cargo mutants --in-diff <a one-line diff to src/span.rs> --base-coverage <map>` twice, after a
   map from `cargo mutants --test-selection=coverage --file src/span.rs`. Read
   `schemata.json` → `check_passes[0].seconds` and the front-half seconds of each scoped run.
   Then repeat the scoped run with its scratch `target/` seeded by hand from the first run's
   `target/mutants/` dependency output, with `--leak-dirs` to find it. Record the three runs, the
   load average after each, and the difference.
-- [ ] **Step 2: record design Measured 20** with the commands and output.
-- [ ] **Step 3: decide.** It passes when seeding saves at least a quarter of the measured front
+- [x] **Step 2: record design Measured 20** with the commands and output. **Batch H: it is
+  Measured 21.** Batch B used 20, as the file map says.
+- [x] **Step 3: decide.** It passes when seeding saves at least a quarter of the measured front
   half. Either way, stop. A pass goes to Kane with the measurement as design Open question 4,
   because a cache outside the run is a new configuration key. A fail records that step (d) is not
   built and why, in `impl.md` (Task 21).
-- [ ] **Step 4: commit the Measured entry.**
+- [x] **Step 4: commit the Measured entry.**
 
 ```
 git commit -m 'Record the dependency-cache probe for a scoped run'"'"'s front half' -- docs/work/coverage-scope/design.md
 ```
+
+**Departures, Batch H, Task 19.**
+
+| Departure | Why |
+|---|---|
+| The seeded run is the check pass's own `cargo test --no-run` command, timed in copies of S1's leaked build dir, cold twice and seeded twice. It is not a third scoped run | a scoped run can't be seeded by hand. The fork sets each build dir's `CARGO_TARGET_DIR`, and `--copy-target` or a `copy_target` key makes the run full (`arguments_differ` or `config_differs`) |
+| The map took two runs | the first failed its replayed baseline on a `rust-src` install by another process, and wrote no map |
+| Every run set `RUST_TEST_THREADS=2` | the machine was shared with another session's mutation gate |
+| The commit includes `plan.md` | these ticks and this table |
+
+Batch H: seeding saves 12.8 s of a 21.4 s build. That is 1.5% of the scoped front half, against
+25%. Step (d) is not built. Open question 4 is answered: no key.
 
 ---
 
