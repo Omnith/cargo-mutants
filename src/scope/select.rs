@@ -1134,13 +1134,9 @@ mod test {
             &Packages::default(),
             &[A, B, C],
         );
-        // A base file the map does not name changed since the map on every line.
-        match &selection {
-            Selection::Full(_) => {}
-            Selection::Scoped(reasons) => {
-                assert!(reasons.iter().all(Option::is_some), "{reasons:?}");
-            }
-        }
+        // A base file the map does not name changed since the map on every line, so the
+        // marked function lags the map.
+        assert_eq!(selection.full(), Some("lagged_span"));
     }
 
     #[test]

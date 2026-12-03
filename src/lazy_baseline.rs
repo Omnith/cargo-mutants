@@ -15,8 +15,11 @@ use crate::outcome::FailedTest;
 /// The commands proven green so far, and the tests the narrowed baseline passed.
 #[derive(Debug, Default)]
 pub(crate) struct LazyBaselines {
-    /// The tests that passed in the narrowed baseline, by binary target and name.
+    /// The tests that passed in the narrowed baseline, by binary target and name, that
+    /// one program passed.
     passed: HashSet<(String, String)>,
+    /// Whether the narrowed baseline passed any test.
+    passed_any: bool,
     /// Each command run with no mutant active, by its argv, and whether it passed.
     proven: Mutex<HashMap<Vec<String>, bool>>,
     /// How many commands were run with no mutant active, and their seconds.
@@ -38,10 +41,24 @@ pub(crate) struct RedTree {
 }
 
 impl LazyBaselines {
-    /// Start with the tests the narrowed baseline passed.
-    pub(crate) fn new(passed: impl IntoIterator<Item = (String, String)>) -> LazyBaselines {
+    /// Start with the tests the narrowed baseline passed, each as its program, its binary
+    /// target and its name.
+    ///
+    /// A kill names a test by its target and its name only. A library's and a binary's
+    /// unit tests share a target, so a target and name that two programs passed proves
+    /// neither.
+    pub(crate) fn new(passed: impl IntoIterator<Item = (String, String, String)>) -> LazyBaselines {
+        let mut programs: HashMap<(String, String), HashSet<String>> = HashMap::new();
+        for (program, target, name) in passed {
+            programs.entry((target, name)).or_default().insert(program);
+        }
         LazyBaselines {
-            passed: passed.into_iter().collect(),
+            passed_any: !programs.is_empty(),
+            passed: programs
+                .into_iter()
+                .filter(|(_, programs)| programs.len() == 1)
+                .map(|(test, _)| test)
+                .collect(),
             ..LazyBaselines::default()
         }
     }
@@ -103,7 +120,7 @@ impl LazyBaselines {
 
     /// True if the narrowed baseline passed no test, so it ran none.
     pub(crate) fn passed_none(&self) -> bool {
-        self.passed.is_empty()
+        !self.passed_any
     }
 
     /// How many commands ran with no mutant active, and their total seconds.
@@ -143,4 +160,50 @@ impl std::fmt::Display for RedTree {
 /// The test of `failed`, as `<target>::<name>`.
 pub(crate) fn test_name(failed: Option<&FailedTest>) -> Option<String> {
     failed.map(|test| format!("{}::{}", test.target, test.name))
+}
+
+#[cfg(test)]
+mod test {
+    use std::cell::Cell;
+
+    use super::*;
+
+    #[test]
+    fn a_test_name_two_programs_share_proves_its_command_and_one_program_s_does_not() {
+        // A library's and a binary's unit tests share a target name, so a name that passed
+        // in one of them does not prove the other.
+        let passed =
+            |program: &str, name: &str| (program.to_owned(), "p".to_owned(), name.to_owned());
+        let lazy = LazyBaselines::new([
+            passed("target/debug/deps/p-aaaa", "tests::shared"),
+            passed("target/debug/deps/p-bbbb", "tests::shared"),
+            passed("target/debug/deps/p-aaaa", "tests::lib_only"),
+            // The same program in a second log of the baseline.
+            passed("target/debug/deps/p-aaaa", "tests::lib_only"),
+        ]);
+        let proved = |name: &str| {
+            let ran = Cell::new(false);
+            let failed = FailedTest {
+                target: "p".to_owned(),
+                source: None,
+                name: name.to_owned(),
+            };
+            let command = vec!["cargo".to_owned(), "test".to_owned(), name.to_owned()];
+            lazy.prove(Some(&failed), &command, || {
+                ran.set(true);
+                Ok(true)
+            })
+            .unwrap();
+            ran.get()
+        };
+        assert!(proved("tests::shared"));
+        assert!(!proved("tests::lib_only"));
+        // A baseline that passed only a shared name still ran tests.
+        let shared = LazyBaselines::new([
+            passed("target/debug/deps/p-aaaa", "tests::shared"),
+            passed("target/debug/deps/p-bbbb", "tests::shared"),
+        ]);
+        assert!(!shared.passed_none());
+        assert!(LazyBaselines::new([]).passed_none());
+    }
 }

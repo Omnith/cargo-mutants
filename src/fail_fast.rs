@@ -179,15 +179,19 @@ fn first_failed_test(log: &str, counts: impl Fn(&str) -> bool) -> Option<(&str, 
 }
 
 /// The tests that libtest reported as passing in the `cargo test` output `log`, each by
-/// the target of the binary cargo said it was running then, and the test's name.
-pub(crate) fn passed_tests_by_binary(log: &str) -> Vec<(String, String)> {
+/// the program cargo said it was running then, that binary's target, and the test's name.
+pub(crate) fn passed_tests_by_binary(log: &str) -> Vec<(String, String, String)> {
     let mut running = None;
     let mut passed = Vec::new();
     for line in log.lines() {
         if let Some(program) = crate::schemata::replay::running_program(line) {
             running = Some(program);
         } else if let (Some(name), Some(program)) = (result_line(line, "ok"), &running) {
-            passed.push((binary_target(program).to_owned(), name.to_owned()));
+            passed.push((
+                program.clone(),
+                binary_target(program).to_owned(),
+                name.to_owned(),
+            ));
         }
     }
     passed

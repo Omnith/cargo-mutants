@@ -238,6 +238,8 @@ impl FullInput {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Today {
     pub cargo_mutants_version: String,
+    /// The commit this cargo-mutants was built from, if its source had `.git`.
+    pub cargo_mutants_commit: Option<String>,
     pub arguments: Vec<String>,
     pub packages: Vec<String>,
     pub config_hash: Option<String>,
@@ -250,6 +252,7 @@ impl Today {
     pub(crate) fn of(options: &Options) -> Today {
         Today {
             cargo_mutants_version: crate::VERSION.to_owned(),
+            cargo_mutants_commit: option_env!("CARGO_MUTANTS_COMMIT").map(str::to_owned),
             arguments: options.shaping_arguments.clone(),
             packages: options.packages.clone(),
             config_hash: options.config_hash.clone(),
@@ -263,6 +266,7 @@ impl Today {
     pub(crate) fn from_map(map: &CoverageMap) -> Today {
         Today {
             cargo_mutants_version: map.cargo_mutants_version.clone(),
+            cargo_mutants_commit: map.cargo_mutants_commit.clone(),
             arguments: map.arguments.clone(),
             packages: map.packages.clone(),
             config_hash: map.config_hash.clone(),
@@ -273,12 +277,25 @@ impl Today {
 }
 
 /// What makes a map's plans differ from this run's, checked in this order: the
-/// cargo-mutants version, the arguments and packages, the configuration, then the target
-/// it ran on. Another host of the same target scopes a run.
+/// cargo-mutants version, or its commit when both builds know theirs, the arguments and
+/// packages, the configuration, then the target it ran on. Another host of the same
+/// target scopes a run.
 pub(crate) fn map_differs(map: &CoverageMap, today: &Today) -> Option<FullInput> {
+    let commits_differ = match (&map.cargo_mutants_commit, &today.cargo_mutants_commit) {
+        (Some(map), Some(today)) => map != today,
+        _ => false,
+    };
     if map.cargo_mutants_version != today.cargo_mutants_version {
         Some(FullInput::VersionDiffers {
             map: map.cargo_mutants_version.clone(),
+        })
+    } else if commits_differ {
+        Some(FullInput::VersionDiffers {
+            map: format!(
+                "{} at {}",
+                map.cargo_mutants_version,
+                map.cargo_mutants_commit.as_deref().unwrap_or_default()
+            ),
         })
     } else if map.arguments != today.arguments || map.packages != today.packages {
         Some(FullInput::ArgumentsDiffer {
@@ -974,15 +991,23 @@ mod test {
         let mut map = CoverageMap::empty();
         map.machine.os = std::env::consts::OS.to_owned();
         map.machine.arch = std::env::consts::ARCH.to_owned();
+        map.cargo_mutants_commit = Some("1111111".to_owned());
         let today = Today::from_map(&map);
         assert_eq!(map_differs(&map, &today), None);
-        // Another host of the same target scopes a run.
+        // Another host of the same target scopes a run, and so does a build that knows
+        // no commit, such as one from crates.io.
         let mut bigger = map.clone();
         bigger.machine.logical_cpus = 64;
         assert_eq!(map_differs(&bigger, &today), None);
-        let cases: [(&str, fn(&mut CoverageMap)); 6] = [
+        let mut uncommitted = map.clone();
+        uncommitted.cargo_mutants_commit = None;
+        assert_eq!(map_differs(&uncommitted, &today), None);
+        let cases: [(&str, fn(&mut CoverageMap)); 7] = [
             ("version_differs", |m| {
                 m.cargo_mutants_version = "0.0.0-other".to_owned()
+            }),
+            ("version_differs", |m| {
+                m.cargo_mutants_commit = Some("2222222".to_owned())
             }),
             ("arguments_differ", |m| {
                 m.arguments.push("--features=f".to_owned())
