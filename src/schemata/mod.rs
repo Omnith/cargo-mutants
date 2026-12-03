@@ -54,7 +54,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use camino::{Utf8Path, Utf8PathBuf};
-use cargo_metadata::{DependencyKind, TargetKind};
+use cargo_metadata::TargetKind;
 use itertools::Itertools;
 use jiff::Timestamp;
 use serde::Serialize;
@@ -64,10 +64,7 @@ use self::coverage::collect::{
     Collected, CollectionReport, LlvmTools, Wanted, collect, isolated_workers,
 };
 use self::coverage::decision::{CostInputs, Decision, decide, mutant_seconds, rebuild_seconds};
-use self::coverage::map::{
-    COVERAGE_JSON, CoverageMap, MapInputs, MapPlan, MutantInput, TestKey, TestedBy, build_map,
-    relative_to_any, write_map,
-};
+use self::coverage::map::{MapInputs, MutantInput, TestKey, TestedBy, build_map, relative_to_any};
 use self::coverage::{
     Confirm, FullSuiteReason, Isolated, Plan, UnobservedFiles, binary_identity, same_test_binaries,
     tree_roots,
@@ -85,6 +82,7 @@ use self::run::{
 };
 use crate::build_dir::BuildDir;
 use crate::console::Console;
+use crate::coverage_map::{COVERAGE_JSON, CoverageMap, MapPlan, write_map};
 use crate::fail_fast::{KnownTestsBySelection, passed_tests_by_binary};
 use crate::lab::{ScopedClassic, TestsForMutant, make_jobserver, test_mutants_after_baseline};
 use crate::lazy_baseline::LazyBaselines;
@@ -98,7 +96,7 @@ use crate::scenario::Scenario;
 use crate::scope::tree::{CrateRoot, Tree};
 use crate::scope::{Reason, ScopeRecord, ScopeReport, Source};
 use crate::timeouts::Timeouts;
-use crate::workspace::Workspace;
+use crate::workspace::{Workspace, compile_time_packages, rust_sources};
 use crate::{BaselineStrategy, Result};
 
 /// Maximum number of `cargo check` passes that drop mutants from the schema.
@@ -2284,54 +2282,6 @@ fn plan_packages(workspace: &Workspace, mutants: &[Mutant]) -> Result<PackagePla
     Ok(plan)
 }
 
-/// Names of the workspace packages whose code can run at compile time, where the
-/// schema's mutant id can't be seen: the dependencies of build scripts and of
-/// proc-macros in the workspace, and their dependencies in turn.
-///
-/// This uses the dependencies declared by workspace packages, since the metadata is
-/// read without the resolved graph; a workspace package can't be reached through a
-/// package from outside the workspace.
-pub(crate) fn compile_time_packages(metadata: &cargo_metadata::Metadata) -> HashSet<String> {
-    let packages: HashMap<&str, &cargo_metadata::Package> = metadata
-        .workspace_packages()
-        .into_iter()
-        .map(|package| (package.name.as_str(), package))
-        .collect();
-    let mut queue = Vec::new();
-    for package in packages.values() {
-        let proc_macro = package
-            .targets
-            .iter()
-            .any(|t| t.kind.contains(&TargetKind::ProcMacro));
-        queue.extend(
-            package
-                .dependencies
-                .iter()
-                .filter(|dep| {
-                    dep.kind == DependencyKind::Build
-                        || (proc_macro && dep.kind == DependencyKind::Normal)
-                })
-                .map(|dep| dep.name.as_str()),
-        );
-    }
-    let mut found = HashSet::new();
-    while let Some(name) = queue.pop() {
-        let Some(package) = packages.get(name) else {
-            continue; // Not in the workspace, so not mutated.
-        };
-        if found.insert(name.to_owned()) {
-            queue.extend(
-                package
-                    .dependencies
-                    .iter()
-                    .filter(|dep| dep.kind != DependencyKind::Development)
-                    .map(|dep| dep.name.as_str()),
-            );
-        }
-    }
-    found
-}
-
 /// The tree of the workspace packages' crate roots, read from `build_dir`, a copy of the
 /// workspace that holds its unmutated sources.
 ///
@@ -2376,32 +2326,6 @@ fn unmutated_tree(workspace: &Workspace, build_dir: &Utf8Path) -> Result<Tree> {
             Ok(Tree::parse(Vec::new(), &[], &BTreeSet::new()).expect("an empty tree parses"))
         }
     }
-}
-
-/// Read the Rust source files under `dir`, skipping hidden and `target` directories,
-/// returning their paths relative to `root`, with `/` separators, and their text.
-pub(crate) fn rust_sources(dir: &Utf8Path, root: &Utf8Path) -> Result<Vec<(String, String)>> {
-    let mut sources = Vec::new();
-    let walk = ignore::WalkBuilder::new(dir)
-        .standard_filters(false)
-        .hidden(true)
-        .filter_entry(|entry| entry.file_name() != "target")
-        .build();
-    for entry in walk {
-        let entry = entry?;
-        let Some(path) = Utf8Path::from_path(entry.path()) else {
-            continue;
-        };
-        if path.extension() != Some("rs") || !entry.file_type().is_some_and(|t| t.is_file()) {
-            continue;
-        }
-        // Files that aren't UTF-8 can't be Rust source.
-        if let Ok(text) = read_to_string(path) {
-            let relative = path.strip_prefix(root).unwrap_or(path);
-            sources.push((relative.to_slash_path(), text));
-        }
-    }
-    Ok(sources)
 }
 
 #[cfg(test)]

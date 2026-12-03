@@ -15,7 +15,9 @@
 
 #![warn(clippy::pedantic)]
 
+use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::fs::read_to_string;
 use std::panic::catch_unwind;
 use std::path::Path;
 use std::process::Command;
@@ -23,6 +25,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, anyhow, bail, ensure};
 use camino::{Utf8Path, Utf8PathBuf};
+use cargo_metadata::{DependencyKind, TargetKind};
 use itertools::Itertools;
 use serde_json::Value;
 use tracing::{debug, error, warn};
@@ -33,6 +36,7 @@ use crate::console::Console;
 use crate::interrupt::check_interrupted;
 use crate::options::Options;
 use crate::package::{Package, PackageSelection, packages_from_metadata};
+use crate::path::Utf8PathSlashes;
 use crate::visit::{Discovered, walk_tree};
 
 /// Which packages to mutate in a workspace?
@@ -273,6 +277,80 @@ fn locate_project(path: &Utf8Path, workspace: bool) -> Result<Utf8PathBuf> {
         "apparent project root directory {root:?} is not a directory"
     );
     Ok(root)
+}
+
+/// Names of the workspace packages whose code can run at compile time, where the
+/// schema's mutant id can't be seen: the dependencies of build scripts and of
+/// proc-macros in the workspace, and their dependencies in turn.
+///
+/// This uses the dependencies declared by workspace packages, since the metadata is
+/// read without the resolved graph; a workspace package can't be reached through a
+/// package from outside the workspace.
+pub(crate) fn compile_time_packages(metadata: &cargo_metadata::Metadata) -> HashSet<String> {
+    let packages: HashMap<&str, &cargo_metadata::Package> = metadata
+        .workspace_packages()
+        .into_iter()
+        .map(|package| (package.name.as_str(), package))
+        .collect();
+    let mut queue = Vec::new();
+    for package in packages.values() {
+        let proc_macro = package
+            .targets
+            .iter()
+            .any(|t| t.kind.contains(&TargetKind::ProcMacro));
+        queue.extend(
+            package
+                .dependencies
+                .iter()
+                .filter(|dep| {
+                    dep.kind == DependencyKind::Build
+                        || (proc_macro && dep.kind == DependencyKind::Normal)
+                })
+                .map(|dep| dep.name.as_str()),
+        );
+    }
+    let mut found = HashSet::new();
+    while let Some(name) = queue.pop() {
+        let Some(package) = packages.get(name) else {
+            continue; // Not in the workspace, so not mutated.
+        };
+        if found.insert(name.to_owned()) {
+            queue.extend(
+                package
+                    .dependencies
+                    .iter()
+                    .filter(|dep| dep.kind != DependencyKind::Development)
+                    .map(|dep| dep.name.as_str()),
+            );
+        }
+    }
+    found
+}
+
+/// Read the Rust source files under `dir`, skipping hidden and `target` directories,
+/// returning their paths relative to `root`, with `/` separators, and their text.
+pub(crate) fn rust_sources(dir: &Utf8Path, root: &Utf8Path) -> Result<Vec<(String, String)>> {
+    let mut sources = Vec::new();
+    let walk = ignore::WalkBuilder::new(dir)
+        .standard_filters(false)
+        .hidden(true)
+        .filter_entry(|entry| entry.file_name() != "target")
+        .build();
+    for entry in walk {
+        let entry = entry?;
+        let Some(path) = Utf8Path::from_path(entry.path()) else {
+            continue;
+        };
+        if path.extension() != Some("rs") || !entry.file_type().is_some_and(|t| t.is_file()) {
+            continue;
+        }
+        // Files that aren't UTF-8 can't be Rust source.
+        if let Ok(text) = read_to_string(path) {
+            let relative = path.strip_prefix(root).unwrap_or(path);
+            sources.push((relative.to_slash_path(), text));
+        }
+    }
+    Ok(sources)
 }
 
 #[cfg(test)]

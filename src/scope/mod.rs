@@ -36,18 +36,17 @@ use tracing::{debug, trace, warn};
 
 use self::diff::Changes;
 use self::foreign::MethodCallers;
+use self::literals::normalize;
 use self::resolve::{Resolution, resolve, tests_changed};
 use self::select::{Candidate, Selection, select_located};
 use self::tree::{CrateRoot, Tree};
+use crate::coverage_map::{CoverageMap, MapError, MapRead, description, read_map};
 use crate::exit_code::ExitCode;
 use crate::in_diff::DiffFilterError;
 use crate::mutant::Mutant;
 use crate::options::Options;
 use crate::path::Utf8PathSlashes;
-use crate::schemata::coverage::map::{CoverageMap, MapError, MapRead, description, read_map};
-use crate::schemata::reads::normalize;
-use crate::schemata::{compile_time_packages, rust_sources};
-use crate::workspace::Workspace;
+use crate::workspace::{Workspace, compile_time_packages, rust_sources};
 
 /// Why a mutant was selected: `selection_reason` on each mutant's record in
 /// `schemata.json`, and in `--list --json`.

@@ -37,7 +37,7 @@ use std::ops::Range;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use itertools::Itertools;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tracing::warn;
 
 use self::llvm::MappedFunction;
@@ -141,20 +141,7 @@ pub(crate) struct TestCase {
     pub name: Option<String>,
 }
 
-/// The result of running one test by itself on the unmutated tree.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Isolated {
-    Passed,
-    /// The test failed alone although the suite passes, so it's never selected, and
-    /// its profile is incomplete: it might have stopped before running code that it
-    /// runs in the suite.
-    Failed,
-    /// The test was killed, so its profile, if any, is incomplete.
-    TimedOut,
-    /// The test ran but wrote no profile.
-    NoProfile,
-}
+pub(crate) use crate::coverage_map::Isolated;
 
 /// One test's run on the unmutated tree.
 #[derive(Debug, Clone)]

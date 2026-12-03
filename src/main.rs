@@ -17,6 +17,7 @@ mod cargo;
 mod config;
 mod console;
 mod copy_tree;
+mod coverage_map;
 mod exit_code;
 mod fail_fast;
 mod fnvalue;
@@ -69,6 +70,7 @@ use crate::{
     build_dir::BuildDir,
     cargo::{env_overrides, report_env_overrides},
     console::Console,
+    coverage_map::fnv1a64,
     exit_code::ExitCode,
     in_diff::diff_filter_file,
     interrupt::check_interrupted,
@@ -81,7 +83,7 @@ use crate::{
     package::Package,
     scenario::Scenario,
     schemata::coverage::collect::LlvmTools,
-    schemata::coverage::map::{fnv1a64, shaping_arguments},
+    schemata::coverage::map::shaping_arguments,
     shard::Shard,
     source::SourceFile,
     visit::walk_file,

@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use similar::{Algorithm, DiffOp, capture_diff_slices};
 
-use crate::schemata::coverage::map::line_hashes;
+use crate::coverage_map::line_hashes;
 
 /// How a file's lines when the map was collected, at C, correspond to its lines at the
 /// base B.

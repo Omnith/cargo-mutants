@@ -11,8 +11,7 @@ use super::lines::LineMap;
 use super::resolve::{Mark, Resolution, Target, Why};
 use super::tree::{FnItem, Tree};
 use super::{Because, FullInput, Packages, Reason};
-use crate::schemata::coverage::Isolated;
-use crate::schemata::coverage::map::{CoverageMap, MapPlan, MapTest};
+use crate::coverage_map::{CoverageMap, Isolated, MapFunction, MapPlan, MapTest};
 use crate::span::Span;
 
 /// A mutant at the head, as selection sees it.
@@ -459,7 +458,7 @@ impl<'a> Selector<'a> {
         target: &Target,
         file: &Utf8Path,
         lines: &RangeInclusive<usize>,
-    ) -> Vec<(usize, &'a crate::schemata::coverage::map::MapFunction)> {
+    ) -> Vec<(usize, &'a MapFunction)> {
         let functions = || {
             self.map
                 .selections
@@ -643,8 +642,7 @@ mod test {
     use itertools::Itertools;
 
     use super::*;
-    use crate::schemata::coverage::Isolated;
-    use crate::schemata::coverage::map::{
+    use crate::coverage_map::{
         MapExtent, MapFunction, MapMutant, MapPlan, MapSelection, MapTest, MappedFile, line_hashes,
     };
     use crate::scope::resolve::resolve;

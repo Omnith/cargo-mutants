@@ -20,7 +20,9 @@ use std::collections::BTreeSet;
 use std::str::FromStr;
 
 use camino::Utf8Path;
-use proc_macro2::{TokenStream, TokenTree};
+use proc_macro2::TokenStream;
+
+use crate::scope::literals::{normalize, string_literals};
 
 /// Find which of `candidates` are named by string literals in `sources`.
 ///
@@ -62,38 +64,6 @@ pub(crate) fn named_files(
         }
     }
     named
-}
-
-/// Collect the values of string literals, including raw strings, in `tokens`, each with
-/// the line it starts on, from 1.
-pub(crate) fn string_literals(tokens: TokenStream, literals: &mut Vec<(String, usize)>) {
-    for token in tokens {
-        match token {
-            TokenTree::Group(group) => string_literals(group.stream(), literals),
-            TokenTree::Literal(literal) => {
-                if let Ok(lit) = syn::parse_str::<syn::LitStr>(&literal.to_string()) {
-                    literals.push((lit.value(), literal.span().start().line));
-                }
-            }
-            TokenTree::Ident(_) | TokenTree::Punct(_) => (),
-        }
-    }
-}
-
-/// Resolve `.` and `..` in a relative path, returning it with `/` separators and no
-/// leading `/`, or `None` if it goes above the root.
-pub(crate) fn normalize(path: &str) -> Option<String> {
-    let mut parts: Vec<&str> = Vec::new();
-    for part in path.split(['/', '\\']) {
-        match part {
-            "" | "." => (),
-            ".." => {
-                parts.pop()?;
-            }
-            part => parts.push(part),
-        }
-    }
-    Some(parts.join("/"))
 }
 
 #[cfg(test)]
