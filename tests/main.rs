@@ -5700,8 +5700,18 @@ fn coverage_scope_run_retests_missed_mutants_classically_when_an_env_cleared_exe
             .all(|exe| Path::new(exe.as_str().unwrap()).is_relative()),
         "{base:#}"
     );
-    // A map that doesn't know the executable, so it first appears among the mutants.
+    // A map that doesn't know the executable, so it first appears among the mutants. Its
+    // functions in `main.rs` name no test either, as when coverage could not link the
+    // killer, so the narrowed baseline runs no test and the sandbox check is skipped.
     base["env_cleared_executables"] = json!([]);
+    for function in base["selections"][0]["functions"].as_array_mut().unwrap() {
+        if function["path"]
+            .as_str()
+            .is_some_and(|path| path.starts_with("src/main.rs"))
+        {
+            function["tests"] = json!([]);
+        }
+    }
     write(&map, base.to_string()).unwrap();
     let diff = coverage_scope_diff(
         tmp.path(),

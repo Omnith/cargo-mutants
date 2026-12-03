@@ -47,7 +47,12 @@ impl LazyBaselines {
     /// A kill names a test by its target and its name only. A library's and a binary's
     /// unit tests share a target, so a target and name that two programs passed proves
     /// neither.
-    pub(crate) fn new(passed: impl IntoIterator<Item = (String, String, String)>) -> LazyBaselines {
+    ///
+    /// Not `new`: cargo-mutants generates no mutant for a function named `new`, and this
+    /// one decides which kills need a proof.
+    pub(crate) fn from_passed(
+        passed: impl IntoIterator<Item = (String, String, String)>,
+    ) -> LazyBaselines {
         let mut programs: HashMap<(String, String), HashSet<String>> = HashMap::new();
         for (program, target, name) in passed {
             programs.entry((target, name)).or_default().insert(program);
@@ -174,7 +179,7 @@ mod test {
         // in one of them does not prove the other.
         let passed =
             |program: &str, name: &str| (program.to_owned(), "p".to_owned(), name.to_owned());
-        let lazy = LazyBaselines::new([
+        let lazy = LazyBaselines::from_passed([
             passed("target/debug/deps/p-aaaa", "tests::shared"),
             passed("target/debug/deps/p-bbbb", "tests::shared"),
             passed("target/debug/deps/p-aaaa", "tests::lib_only"),
@@ -199,11 +204,11 @@ mod test {
         assert!(proved("tests::shared"));
         assert!(!proved("tests::lib_only"));
         // A baseline that passed only a shared name still ran tests.
-        let shared = LazyBaselines::new([
+        let shared = LazyBaselines::from_passed([
             passed("target/debug/deps/p-aaaa", "tests::shared"),
             passed("target/debug/deps/p-bbbb", "tests::shared"),
         ]);
         assert!(!shared.passed_none());
-        assert!(LazyBaselines::new([]).passed_none());
+        assert!(LazyBaselines::from_passed([]).passed_none());
     }
 }

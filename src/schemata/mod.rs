@@ -992,7 +992,7 @@ pub(crate) fn test_mutants(
             front_half.baseline_seconds = Some(report.baseline_test_seconds);
         }
         narrowing.add_known_tests(&mut known_tests, &selections, options);
-        LazyBaselines::new(passed)
+        LazyBaselines::from_passed(passed)
     });
     // The narrowed baseline replays its own filtered commands. Each mutant's tests run
     // the same commands without the filters.
@@ -2554,7 +2554,7 @@ mod test {
             scope: Some(record.report()),
             ..Report::default()
         };
-        let lazy = LazyBaselines::new([]);
+        let lazy = LazyBaselines::from_passed([]);
         let command = ["cargo".to_owned(), "test".to_owned()];
         lazy.prove(None, &command, || Ok(true)).unwrap();
         report.record_lazy_baselines(Some(&lazy));
