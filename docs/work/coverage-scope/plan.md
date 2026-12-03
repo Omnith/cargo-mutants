@@ -4589,10 +4589,10 @@ Batch H: seeding saves 12.8 s of a 21.4 s build. That is 1.5% of the scoped fron
 **Files:** modify `NEWS.md`, `book/src/SUMMARY.md`, `book/src/in-diff.md`, `Cargo.toml` `:3`,
 `Cargo.lock`. Create `book/src/coverage-scope.md`.
 
-- [ ] **Step 1: version.** `Cargo.toml` `version = "27.1.0+omnith.4"`. Run `cargo build` so
+- [x] **Step 1: version.** `Cargo.toml` `version = "27.1.0+omnith.4"`. Run `cargo build` so
   `Cargo.lock` follows. In `NEWS.md`, change the version bullet's `27.1.0+omnith.3` to
   `27.1.0+omnith.4`.
-- [ ] **Step 2: `NEWS.md`.** Under `## Unreleased`, after the version bullet, in the file's style:
+- [x] **Step 2: `NEWS.md`.** Under `## Unreleased`, after the version bullet, in the file's style:
   - **New:** a run that collects coverage writes `mutants.out/coverage.json`: each test, the
     functions it executed, each mutant's plan, and hashes of each line of each file it names.
   - **New:** `--base-coverage <FILE>` with `--in-diff` selects the mutants the diff can affect:
@@ -4604,7 +4604,7 @@ Batch H: seeding saves 12.8 s of a 21.4 s build. That is 1.5% of the scoped fron
   - **Changed:** a scoped run takes the concurrent-baseline verdict and the env-cleared list from
     the map, baselines only the plan tests, and collects coverage only for changed, new and
     marked tests.
-- [ ] **Step 3: the book.** `book/src/coverage-scope.md`: what the map holds, which run writes
+- [x] **Step 3: the book.** `book/src/coverage-scope.md`: what the map holds, which run writes
   one, how to scope a run, the reason values, the full inputs, and what is not detected (design,
   Out of scope). Say that a renamed function runs every mutant, because its mutants' names change
   and match nothing in the map. Say that `rust-src` is the consumer's to install, and what the
@@ -4632,23 +4632,35 @@ and no missed mutant. Answer each miss by
 for pure computation, or an accepted exclusion in `.cargo/mutants.toml` with its reason. Quote the
 counts.
 
-- [ ] **Step 5: commit.**
+- [x] **Step 5: commit.**
 
 ```
 git add book/src/coverage-scope.md
 git commit -m 'Describe the coverage map and --base-coverage' -- NEWS.md book/src/coverage-scope.md book/src/SUMMARY.md book/src/in-diff.md Cargo.toml Cargo.lock
 ```
 
+**Step 4 is not done.** Its mutation line did not finish. Every other line passed. The counts are
+in `impl.md`, Gates.
+
+**Departures, Batch I, Task 20.**
+
+| Departure | Why |
+|---|---|
+| `cargo +1.88 check --all-targets` warned `unfulfilled_lint_expectations` at `src/scope/lines.rs:20`. `LineMap::base_of_map` now carries `cfg_attr(not(test), allow(dead_code, reason = …))`. `base_line` keeps its `expect`. Commit `d3a86a9`. **Task 15's departure row says both carry `expect`. That was right until this commit** | rustc 1.88 counts the read in the dead `base_line` as a use of the field. 1.100 does not. One `expect` cannot hold on both |
+| The mutation line ran with this branch's debug binary by path, `-o` in a scratch dir, and `RUST_TEST_THREADS=2` | the installed binary serves rbp's gates. The machine was shared |
+| The mutation line got a SIGTERM from outside the run after 59,150 s. 164 of its 1,249 mutants have an outcome. It was not run again | the fork measured that its tests interfere when run at once, so it tested one mutant at a time. At that rate the other 1,085 would take days. The pull request's CI job runs the same line |
+| The docs commit came before the mutation line | the line reads `git diff omnith/main..`, which needs the commits. Its `.rs` check refused the uncommitted `lines.rs` fix |
+
 ---
 
 ## Task 21: `impl.md` (Batch J)
 
-- [ ] **Step 1: write `docs/work/coverage-scope/impl.md`** in the shape of
+- [x] **Step 1: write `docs/work/coverage-scope/impl.md`** in the shape of
   `docs/work/fallback-build-cost/impl.md`: one paragraph on what shipped, a table of changes with
   their commits, the probes' outcomes and the `PROBED` values, the gate counts from Task 20,
   step (d)'s outcome, and Execution findings: each plan step that execution changed, and why. No
   narrative.
-- [ ] **Step 2: commit.**
+- [x] **Step 2: commit.**
 
 ```
 git add docs/work/coverage-scope/impl.md
