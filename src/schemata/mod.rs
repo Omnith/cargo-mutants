@@ -2580,4 +2580,28 @@ mod test {
             }
         );
     }
+
+    // the integration test of this count reaches it through a child process that the
+    // mutant id does not reach, so only an in-process test catches its mutant quickly
+    #[test]
+    fn a_scoped_report_counts_the_commands_run_to_prove_a_killer() {
+        let record = ScopeRecord {
+            map: "coverage.json".into(),
+            full_input: None,
+            reasons: HashMap::new(),
+            method_callers: None,
+            base: None,
+            at_map: HashMap::new(),
+            marked_tests: BTreeSet::new(),
+        };
+        let mut report = Report {
+            scope: Some(record.report()),
+            ..Report::default()
+        };
+        let lazy = LazyBaselines::new([]);
+        let command = ["cargo".to_owned(), "test".to_owned()];
+        lazy.prove(None, &command, || Ok(true)).unwrap();
+        report.record_lazy_baselines(Some(&lazy));
+        assert_eq!(report.scope.unwrap().front_half.lazy_baselines, 1);
+    }
 }

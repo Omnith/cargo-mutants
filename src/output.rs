@@ -1044,4 +1044,34 @@ src/process.rs:248:5: replace get_command_output -> Result<String> with Ok(Strin
             final_len / N as u64
         );
     }
+
+    /// A scenario's output, with its log in the temporary directory `tmp`.
+    fn scenario_output_in(tmp: &TempDir) -> ScenarioOutput {
+        let dir: &Utf8Path = tmp.path().try_into().unwrap();
+        create_dir(dir.join("log")).unwrap();
+        ScenarioOutput::open(dir, "scenario", None, "a scenario").unwrap()
+    }
+
+    // the integration tests reach these through a child process that the mutant id
+    // does not reach, so only an in-process test catches their mutants quickly
+
+    #[test]
+    fn the_test_that_stopped_a_phase_is_taken_once() {
+        let tmp = tempdir().unwrap();
+        let mut output = scenario_output_in(&tmp);
+        assert_eq!(output.take_failed_test(), None);
+        output.record_failed_test("tests::stops".to_owned());
+        assert_eq!(output.take_failed_test().as_deref(), Some("tests::stops"));
+        // a later phase does not inherit the stop
+        assert_eq!(output.take_failed_test(), None);
+    }
+
+    #[test]
+    fn log_since_reads_only_what_was_appended_after_the_length() {
+        let tmp = tempdir().unwrap();
+        let output = scenario_output_in(&tmp);
+        let start = output.log_len().unwrap();
+        write!(output.open_log_append().unwrap(), "this phase's output").unwrap();
+        assert_eq!(output.log_since(start).unwrap(), "this phase's output");
+    }
 }
