@@ -789,7 +789,7 @@ The rest take the target rule.
 
 | Row dropped | Whole merges it changes | Test sides it changes |
 |---|---|---|
-| added | `915e4b39` runs full and `26687be7` takes the target rule | 9 |
+| added | `915e4b39` and `26687be7` both lose their scope | almost all of the 10 scoped |
 | removed | none | 4 |
 | changed item | `915e4b39` | 3 |
 | private `use` | none | 2 |
