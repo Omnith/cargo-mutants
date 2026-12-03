@@ -316,3 +316,30 @@ test. At `6905518`, fmt and clippy were clean again and the unit suite passed 55
 | `cargo test --workspace` | 559 unit tests passed, 1 ignored. 209 integration tests passed, 2 ignored. 2 doctests passed. 0 failed |
 
 768 is 757 and the 11 tests the fold adds: 10 unit tests and 1 integration test.
+
+## The adversarial review, and the inversion
+
+An adversarial review of the fold, on 2026-12-03, found 8 HIGH and 3 MEDIUM findings. Each HIGH
+was a kind of change the resolution rules did not list, so it marked nothing and the gate would
+report a pass it never measured. Design Measured 22 reproduces them at `abf4e31`: `p11`, `p1b`,
+`p4`, `p8`, `s2`, `s3`, `p6` and `p10` each selected nothing for the mutants at stake. `p3` did not
+reproduce in the single-file form the probe used.
+
+| Finding | Severity | Where it goes |
+|---|---|---|
+| A macro invocation inside an `impl`, trait or `extern` block was indexed as a named item (`p11`) | HIGH | package rule |
+| A new invocation of a tree macro that emits an impl marked nothing (`p1b`) | HIGH | package rule |
+| A new trait impl was found only by `<SelfType as TraitLastSegment>` (`p3`, `p4`) | HIGH | package rule |
+| Two functions with one path in one file collided in `select`'s `HashMap` (`s2`) | HIGH | package rule. A body mark carries its own lines |
+| A directory literal outside its own package named nothing (`p6`) | HIGH | `unreached_file` |
+| A path dependency of an excluded path dependency was invisible (`p10`) | HIGH | `unreached_file` |
+| A field type change on a type with no derive marked only the functions that spell its name (`p14`, `s3`) | HIGH | package rule |
+| A trait import retargeted through `as _` or a glob reached no method caller (`p8`) | HIGH | package rule |
+| M1: the concurrency verdict was reused after a test-helper change | MEDIUM | the verdict holds only for production body edits. Plan Task 24 |
+| M2: the lag of non-`.rs` build inputs was not checked | MEDIUM | `build_inputs_differ`. Plan Task 26 |
+| M3: the map recorded no toolchain | MEDIUM | `toolchain_differs`. Plan Task 26 |
+
+**None is folded as a fix of its own.** Kane decided on 2026-12-03 to invert the selector's
+default instead: scope precisely only an edit wholly inside a function body, and run the package
+and its dependents for any other change. Design, Approach, Decision, 2026-12-03, holds the
+decision, its reason and what it costs rbp. Plan Tasks 24 to 30 build it.
