@@ -635,7 +635,7 @@ the fork cannot read would measure nothing.
 | 2. Read both sides of the diff and resolve it, derived types by name | 2, 3 | `--base-coverage <FILE>`, with `--in-diff` | full, with the unresolved input |
 | 3. Resolve macros: item-position by the definition's extent, expression-position by name | 3 | the `macro` and `names` marks | full for an item-position invocation of a macro the tree does not define |
 | 4. Resolve non-Rust paths through string literals | 8 | the `literal` mark | full when a changed file in a mapped package is named by no literal, or a build script names it |
-| 5. Record why each mutant was selected | 5 | `selection_reason` on each mutant and `scope` in `schemata.json`. `selection_reason` in `--list --json` | none: the record is written for every selected mutant |
+| 5. Record why each mutant was selected | 5 | `selection_reason` on each mutant and `scope` in `schemata.json`. `selection_reason` in `--list --json` | none. A run with schemata writes the record of every selected mutant. A run without schemata writes no `schemata.json`, so only `--list --json` gives the reasons. **This said every selected mutant's record is written. That was wrong:** `main.rs` passes no scope record to the classic lab |
 | 6. Shrink the front half of a scoped run | 17 | `scope.front_half` in `schemata.json` | steps (a) and (c) fall back to today's step. Step (d) is not built if its probe fails. A narrowed or lazy baseline that fails refuses the run, as a red baseline does |
 
 ### Part 1: the map
@@ -757,9 +757,17 @@ wrong:** `compile_time_packages` (`schemata/mod.rs:1706-1745`) adds a proc-macro
 never the proc-macro package itself. A dependency package with no instrumented function was
 ignored too.
 
+A hunk in a package outside the workspace that the build reads from a path runs full too
+(`unmapped_package`). That is a path dependency that is not a member, or a `[patch]` or `[replace]`
+path in the root manifest. `cargo metadata --no-deps` lists no such package, so the fork reads
+the members' dependency paths and the root manifest. **This part read workspace packages only.
+That was wrong:** in a virtual workspace, a change to a vendored path dependency marked nothing.
+
 **Build inputs.** A change to `Cargo.lock`, to any `Cargo.toml`, to `rust-toolchain` or
-`rust-toolchain.toml`, or to a file under `.cargo/` whose name starts with `config`, runs full
-(`build_input`). Each changes how crates build. The fork cannot see a consumer's triggers, so it
+`rust-toolchain.toml`, to a file under `.cargo/` whose name starts with `config`, or to
+`.config/nextest.toml`, runs full (`build_input`). Each changes how crates build or how their
+tests run. **This list left out `.config/nextest.toml`. That was wrong:** it sets retries, test
+groups and timeouts for every test. The fork cannot see a consumer's triggers, so it
 does not rely on them. These are checked before the literal rule. **This paragraph left a
 package's `Cargo.toml` to Part 4, and Part 4 applied literals first. That was wrong:** rbp's
 `s3_object_store.rs:4319` holds `include_str!("../../../../Cargo.lock")`, so a lockfile change
@@ -780,6 +788,16 @@ rbp decision 2. The plan holds one test per rule. These points are this fork's o
 - **Every deleted base line resolves at B. Every inserted head line resolves at H, then maps to
   B by its path.** A replaced line takes both. A whole new item marks nothing except through
   the displacement shapes.
+- **A changed `use` reaches past its own module.** Each name it binds, and each name derived
+  from one, marks the functions that name it and the modules whose `use` items bind it. For an
+  exported `use` that is the whole tree. For a private one it is the files of the modules under
+  its own, which can import it by a path or a glob. A private glob marks every function of those
+  files. An exported glob binds names no rule lists, so it runs full (`glob_reexport`). **This
+  rule marked only the functions of the `use`'s own module. That was wrong:** retargeting
+  `pub use a::Foo` to `b::Foo` marked no test in another file.
+- **A changed `mod` item marks every function of the files under it,** inline or not, its
+  `#[path]` included. **This marked only the declaring module. That was wrong:** removing
+  `mod extra;` marked no function of `extra.rs`.
 - **A changed `cfg` or `cfg_attr` line runs full (`cfg_changed`).** It turns items on or off with no
   item changing, which the displacement shapes do not see.
 - **A name includes its aliases.** A `use … as` rename and a `type` alias of a marked item join the
@@ -792,7 +810,14 @@ rbp decision 2. The plan holds one test per rule. These points are this fork's o
   whose map plan is `none` in `T`'s package and in every workspace package that depends on it**
   (`newly_viable`). Such a mutant was unviable at C, or no test reached it. The new impl can make
   it compile, or reach it. **This said `T`'s package only. That was wrong:** a `Default` added in
-  `jast-format` can make a replacement in `core` compile.
+  `jast-format` can make a replacement in `core` compile. An item new at the head inside an impl
+  the base does not have resolves as the impl's header does, so a one-line impl is a new impl.
+  **The rule read a new impl only at a header line of its own. That was wrong:** a one-line
+  `impl Default for Unit { … }` marked nothing, and a one-line `impl Drop` did not run full.
+- **A mutant whose plan is `none` inside a marked function or line range is selected
+  (`unreached`).** A change there can make code no test reached reachable, or a mutant that did
+  not compile viable. **Only a new impl or an added derive selected a `none` plan. That was
+  wrong:** changing `c(n: u32)` to `c(n: u64)` left the `none`-plan mutant in its body unselected.
 - **A test the map names that the base tree does not hold runs full (`test_not_in_tree`).** A
   macro can generate a test. It is not a lagged span, so it gets its own input.
 - **A mark that reaches no test runs full in an incomplete selection (`unobserved_change`).** A
@@ -881,7 +906,11 @@ definition's extent at C, because the functions they generate have their regions
 16). Every function whose tokens hold `<name>!` is marked, why `names <name>!`, because an
 expression-position invocation's regions are at its call site, inside its caller. A changed
 item-position invocation marks the definition's extent. A changed item-position invocation of a
-macro the tree does not define, such as `thread_local!`, runs full (`item_macro`). **This part
+macro the tree does not define, such as `thread_local!`, runs full (`item_macro`). So does a new
+one, which can generate any item, such as an impl. A head line the diff inserted pairs with the
+base lines its run of changes deleted, so a replaced one-line invocation is a changed one, not a
+new one. **A new invocation marked nothing as a new item. That was wrong:**
+`derive_more::impl_default!(Unit);` adds an impl. **This part
 marked only item-position invocations. That was wrong:** a changed `check!` used as `check!(n)`
 inside a function marked nothing. A `macro_rules!` that emits a derived type also feeds the
 type-name rule (Part 2, rule 5).
@@ -915,8 +944,8 @@ plans need it. `--base-coverage` with `--test-selection=all` is refused.
 
 | Step | What the scoped run does | Falls back to today when |
 |---|---|---|
-| (a) | takes `concurrent_baseline_passed`, `test_jobs` and the env-cleared list from the map. It skips the concurrent baseline and the jobs probe. `test_jobs` is at most the map's, because the verdict holds only at the concurrency it was measured at. An env-cleared executable that appears during the mutants and that the map does not hold sends every missed mutant to the classic path before it is reported. The map lists env-cleared paths relative to the scratch target directory, so they compare across runs (Measured 9) | the map's verdict is `null` |
-| (b) | baselines the selected mutants' plan tests, captured and replayed as today. A kill by a test outside that set counts only after the command it failed in passes unmutated: the same replayed command, with the same test filters. That run happens on the command's first such kill and is kept for the run. A fallback mutant on the classic path does the same: after the lab removes the mutant, it runs the same `cargo test` argv once in that build directory. The timeout reads the larger of this baseline's seconds and the map's | never. With no plan test, the baseline captures the test commands and runs no test. The lazy baseline proves every killer |
+| (a) | takes `concurrent_baseline_passed`, `test_jobs` and the env-cleared list from the map. It skips the concurrent baseline and the jobs probe. `test_jobs` is at most the map's, because the verdict holds only at the concurrency it was measured at. An env-cleared executable that appears during the mutants and that the map does not hold sends every missed mutant to the classic path before it is reported. The map lists env-cleared paths relative to the scratch target directory, so they compare across runs (Measured 9) | the map's verdict is `null`, or the change touches a test: it marks a test's own lines, adds a test, or is unresolved. The map's run never ran such a test alongside its copies. **This step took the map's verdict for every change. That was wrong:** a new test that interferes with its copies could fail only when they run at once, and that failure counted as a kill |
+| (b) | baselines the selected mutants' plan tests, captured and replayed as today. A kill by a test outside that set counts only after the command it failed in passes unmutated: the same replayed command, with the same test filters. That run happens on the command's first such kill and is kept for the run. A test name that two programs of one target passed proves nothing, because a kill names a test by its target and name only. **The passed set was keyed by target and name alone. That was wrong:** a library's unit test proved a binary's unit test of the same name. A fallback mutant on the classic path does the same: after the lab removes the mutant, it runs the same `cargo test` argv once in that build directory. The timeout reads the larger of this baseline's seconds and the map's | never. With no plan test, the baseline captures the test commands and runs no test. The lazy baseline proves every killer |
 | (c) | collects coverage for the changed, new and marked tests only. A mutant's plan is its plan at C plus those tests that execute it now. A mutant with no plan at C and no collected test runs the full suite | collection fails. Then every selected mutant runs the full suite, as `NoCoverage` does today |
 | (d) | seeds the scratch build from a dependency build kept across runs | its probe (plan Task 19) shows less gain than its stale-cache risk. Then the step is not built |
 
@@ -927,7 +956,9 @@ it ran in, because of another test in the same process.
 
 **`--base-coverage <FILE>`.** Requires `--in-diff`. Refuses `--test-selection=all`. Reads a map.
 Refuses with exit 1 a map it cannot read as JSON, or one with no numeric `version`. Another
-`version` or `cargo_mutants_version` runs full (`version_differs`). Otherwise it replaces the `--in-diff` filter with the selection below. With `--list` it prints the
+`version` or `cargo_mutants_version` runs full (`version_differs`). So does another
+`cargo_mutants_commit`, when both builds know theirs. **This said the version alone. That was
+wrong:** two builds of `27.1.0+omnith.4` from different commits read each other's maps. Otherwise it replaces the `--in-diff` filter with the selection below. With `--list` it prints the
 selection. With `--list --json` each entry gains `selection_reason`. It adds no configuration key.
 
 **`mutants.out/coverage.json`**, written atomically at the end of every full run that collected
@@ -949,7 +980,11 @@ coverage (Part 1):
 | `mutants[]` | `file`, `span`, `description`, `selection` index, `plan`: `{"tests": [..]}`, `"all"` or `"none"` |
 
 A fallback mutant's plan is the test that first failed for it. A kill in the confirm path adds its
-killer to the plan. A function's `path` is `<file>: <path in file>`, such as
+killer to the plan. Each plan test also joins the `tests` of every function whose extent overlaps
+the mutant, because the test may have run the code where coverage could not see it. **The map
+listed only the tests coverage saw. That was wrong:** a killer that ran the code in a child
+process whose environment it cleared was missing from the function, so a change elsewhere in that
+function selected none of its mutants. A function's `path` is `<file>: <path in file>`, such as
 `src/shapes.rs: <Square as Shape>::sides`, or `null` for a function with no `syn` item. Functions
 with one path and one set of extents are one record, whatever their mangled names. A `none` plan
 is a mutant proven unviable, or one whose code no test executed.
@@ -966,12 +1001,14 @@ is a mutant proven unviable, or one whose code no test executed.
 | `displaced` | `shape` (1 to 3), `target`, `test` | a new item takes over `target`, and `test` executed it |
 | `unplanned` | `item` | the mutant's plan is `all`, and the diff marked `item` in its selection |
 | `newly_viable` | `item` | the mutant's plan is `none`, and `item` is a new impl or an added derive in its package |
+| `unreached` | `item` | the mutant's plan is `none`, and the diff marked `item`, which holds it |
 | `full` | `input` | the run selected every mutant, because of `input` |
 
 **Full inputs**, each with the file, line or item it concerns: `version_differs`,
 `arguments_differ`, `config_differs`, `machine_differs`, `base_text`, `parse`, `renamed_file`, `unheld_line`,
 `cfg_changed`, `lagged_span`, `test_not_in_tree`, `unobserved_change`, `mutant_not_in_map`,
 `unattributed_derive`, `unknown_generator`, `macro_derived_type`, `new_drop_impl`, `item_macro`,
+`glob_reexport`,
 `unnamed_package_file`, `unmapped_package`, `compile_time_package`, `build_script`, `build_input`.
 
 **`schemata.json` → `scope`**: the map path, the mode (`scoped` or `full`), the full input if

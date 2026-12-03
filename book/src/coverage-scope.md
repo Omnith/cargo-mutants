@@ -49,7 +49,7 @@ prints the selection. With `--list --json`, each mutant gains `selection_reason`
 The map's tree can be older than the diff's base. Each line's hash maps the map's lines onto the
 base, so a map from an earlier commit still scopes a run.
 
-A scoped run also starts faster. It takes the verdict on running tests at once from the map. Its
+A scoped run also starts faster. It takes the verdict on running tests at once from the map, unless the diff changes or adds a test. Its
 baseline runs only the tests of the selected mutants. It collects coverage only for the tests the
 diff changed or added, and for the tests whose code the diff changed. A test outside the baseline
 that kills a mutant counts only after its command passes with no mutant active.
@@ -58,6 +58,7 @@ that kills a mutant counts only after its command passes with no mutant active.
 
 `schemata.json` records `selection_reason` on each mutant, and `scope` for the run: the map, the
 mode (`scoped` or `full`), the count of mutants for each reason, and what the front half skipped.
+A run without schemata writes no `schemata.json`. Use `--list --json` to see its reasons.
 
 | `kind` | Meaning |
 |---|---|
@@ -67,6 +68,7 @@ mode (`scoped` or `full`), the count of mutants for each reason, and what the fr
 | `displaced` | a new item takes over `target`, which `test` executed |
 | `unplanned` | the mutant's plan is `all`, and the diff reached `item` in the same test selection |
 | `newly_viable` | the mutant's plan is `none`, and `item` is a new impl or an added derive that can make it build or reach it |
+| `unreached` | the mutant's plan is `none`, and the diff reached `item`, which holds it |
 | `full` | every mutant runs, because of `input` |
 
 A change to a derived type, such as a field of a `#[derive(Serialize)]` struct, reaches no code
@@ -80,7 +82,7 @@ line or item. The inputs are:
 
 | Input | Cause |
 |---|---|
-| `version_differs` | another cargo-mutants version, or another map version, wrote the map |
+| `version_differs` | another cargo-mutants version, another map version, or a build of another commit wrote the map |
 | `arguments_differ` | the arguments or packages differ from the map's |
 | `config_differs` | the config file differs from the map's |
 | `machine_differs` | the map was written on another OS or architecture |
@@ -97,12 +99,13 @@ line or item. The inputs are:
 | `unknown_generator` | a changed type carries an attribute macro that can generate other types |
 | `macro_derived_type` | a `macro_rules!` emits a derived type under a name the run can't read |
 | `new_drop_impl` | a new `impl Drop` for an existing type |
-| `item_macro` | a changed item-position macro that the tree does not define |
+| `item_macro` | a changed or new item-position macro that the tree does not define |
+| `glob_reexport` | a changed exported glob `use`, such as `pub use a::*;` |
 | `unnamed_package_file` | a changed non-Rust file in a package that no string literal names |
-| `unmapped_package` | a changed file in a package whose code no test of the map executed |
+| `unmapped_package` | a changed file in a package whose code no test of the map executed, or in a path dependency or `[patch]` path outside the workspace |
 | `compile_time_package` | a changed file in a proc-macro, or in a package a build script or proc-macro uses |
 | `build_script` | a changed file in a build script, or one a build script names |
-| `build_input` | a changed `Cargo.lock`, `Cargo.toml`, toolchain file or Cargo config file |
+| `build_input` | a changed `Cargo.lock`, `Cargo.toml`, toolchain file, Cargo config file or `.config/nextest.toml` |
 
 A renamed function runs every mutant too. Its mutants' names change, so they match nothing in the
 map (`mutant_not_in_map`).
