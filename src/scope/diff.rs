@@ -449,6 +449,42 @@ mod test {
     }
 
     #[test]
+    fn an_inserted_line_replaced_the_base_lines_its_run_of_changes_deleted() {
+        let diff = indoc! {"
+            --- a/src/lib.rs
+            +++ b/src/lib.rs
+            @@ -1,6 +1,7 @@
+             fn a() {}
+            -fn b() {}
+            -fn c() {}
+            +fn b2() {}
+            +fn c2() {}
+             fn d() {}
+            -fn e() {}
+            +fn e2() {}
+            +fn e3() {}
+             fn f() {}
+        "};
+        let changes = Changes::parse(diff).unwrap();
+        let replaced = |line| changes.replaced(Utf8Path::new("src/lib.rs"), line);
+        for (head_line, base_lines) in [
+            (1, &[][..]),
+            (2, &[2, 3]),
+            (3, &[2, 3]),
+            (4, &[]),
+            (5, &[5]),
+            (6, &[5]),
+            (7, &[]),
+        ] {
+            assert_eq!(replaced(head_line), base_lines, "head line {head_line}");
+        }
+        assert_eq!(
+            changes.replaced(Utf8Path::new("src/other.rs"), 2),
+            [] as [usize; 0]
+        );
+    }
+
+    #[test]
     fn base_text_is_the_head_text_with_the_diff_reversed() {
         let base = "fn a() {}\nfn b() {}\nfn c() {}\n";
         let head = "fn a() {}\nfn b2() {}\nfn b3() {}\nfn c() {}\n";

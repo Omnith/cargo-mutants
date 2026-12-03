@@ -495,6 +495,29 @@ mod test {
         KnownTests::from_log(BASELINE_LOG)
     }
 
+    #[test]
+    fn passed_tests_by_binary_names_each_passing_test_with_its_program_and_target() {
+        let log = indoc! {"
+            test before::any_program ... ok
+                 Running `/ws/target/debug/deps/foo-0123`
+            running 2 tests
+            test a::passes ... ok
+            test a::fails ... FAILED
+                 Running `/ws/target/debug/deps/foo-4567`
+            running 1 test
+            test a::passes ... ok
+        "};
+        let passed =
+            |program: &str, name: &str| (program.to_owned(), "foo".to_owned(), name.to_owned());
+        assert_eq!(
+            passed_tests_by_binary(log),
+            [
+                passed("/ws/target/debug/deps/foo-0123", "a::passes"),
+                passed("/ws/target/debug/deps/foo-4567", "a::passes"),
+            ]
+        );
+    }
+
     fn options(args: &[&str]) -> Options {
         let args = Args::parse_from(["mutants"].iter().chain(args));
         Options::new(&args, &Config::default()).unwrap()

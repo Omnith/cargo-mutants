@@ -596,8 +596,9 @@ impl<'a> Selector<'a> {
                         .marked
                         .iter()
                         .filter(|(marked, lines, _)| marked == file && lines.contains(&line))
-                        .min_by_key(|(_, lines, item)| (lines.end() - lines.start(), item))
-                        .map(|(_, _, item)| Reason::Unreached { item: item.clone() })
+                        .map(|(_, _, item)| item)
+                        .min()
+                        .map(|item| Reason::Unreached { item: item.clone() })
                 }),
         })
     }

@@ -1203,6 +1203,7 @@ mod test {
         let comment = format!("// a note\n{base}");
         let resolution = resolved(&[("src/lib.rs", base)], &[("src/lib.rs", &comment)]);
         assert_eq!(resolution.marked(), BTreeSet::new());
+        assert_eq!(resolution.full(), None);
         let added_line = "pub fn a() -> u32 {\n    let _ = 0;\n    1\n}\n";
         let resolution = resolved(&[("src/lib.rs", base)], &[("src/lib.rs", added_line)]);
         assert_eq!(resolution.marked(), set(["src/lib.rs: a"]));
@@ -2032,6 +2033,18 @@ mod test {
             &[("p/src/lib.rs", lib), (".config/nextest.toml", "b\n")],
         );
         assert_eq!(nextest.full(), Some("build_input"));
+        // A config of Cargo is an input, and a file of either name elsewhere is not.
+        for (file, full) in [
+            (".cargo/config.toml", Some("build_input")),
+            ("docs/config.md", None),
+            ("docs/nextest.toml", None),
+        ] {
+            let resolution = resolved(
+                &[("p/src/lib.rs", lib), (file, "a\n")],
+                &[("p/src/lib.rs", lib), (file, "b\n")],
+            );
+            assert_eq!(resolution.full(), full, "{file}");
+        }
     }
 
     #[test]
