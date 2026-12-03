@@ -343,3 +343,10 @@ reproduce in the single-file form the probe used.
 default instead: scope precisely only an edit wholly inside a function body, and run the package
 and its dependents for any other change. Design, Approach, Decision, 2026-12-03, holds the
 decision, its reason and what it costs rbp. Plan Tasks 24 to 30 build it.
+
+**The adversarial review of `d013e25`, folded into the design on 2026-12-03.** HIGH 1, coverage at
+C used as coverage at B, and HIGH 2, a test added selects its package, are the design's second
+decision and plan Task 24 Steps 3a to 10. Its MEDIUM and LOW findings land as the plan's table
+under The inversion says. Design Measured 25 measured the rule on rbp's last 20 code merges, from
+the diffs alone: it scopes `core` on 2, and no merge's test-only changes reach the package rule.
+No code changed.
