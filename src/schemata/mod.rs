@@ -703,6 +703,19 @@ fn fallback_time_by_reason(
     times
 }
 
+/// The concurrent verdict a scoped run takes from its map, with the workers it was
+/// measured at. A change that touches a test takes none: the map's run never ran that
+/// test alongside its copies.
+fn map_verdict(scope: Option<&ScopeRecord>) -> Option<(bool, usize)> {
+    scope
+        .filter(|scope| !scope.tests_changed)
+        .and_then(|scope| scope.base.as_ref())
+        .and_then(|map| {
+            map.concurrent_baseline_passed
+                .map(|passed| (passed, map.test_jobs))
+        })
+}
+
 /// Test mutants using a schema, falling back to the classic path for mutants that
 /// can't be embedded.
 ///
@@ -1145,10 +1158,7 @@ pub(crate) fn test_mutants(
     let mut jobs_run = None;
     // A scoped run takes the verdict from its map. The verdict holds only at the number
     // of copies it was measured at, so that number caps the workers.
-    let map_verdict = scope.and_then(|scope| scope.base.as_ref()).and_then(|map| {
-        map.concurrent_baseline_passed
-            .map(|passed| (passed, map.test_jobs))
-    });
+    let map_verdict = map_verdict(scope);
     if let Some(scope) = report.scope.as_mut() {
         scope.front_half.concurrent_baseline = Some(if map_verdict.is_some() {
             Source::FromMap
@@ -2581,6 +2591,27 @@ mod test {
         );
     }
 
+    #[test]
+    fn a_scoped_run_takes_the_map_s_concurrent_verdict_only_when_no_test_changed() {
+        let mut map = CoverageMap::empty();
+        map.concurrent_baseline_passed = Some(true);
+        map.test_jobs = 4;
+        let record = |tests_changed: bool| ScopeRecord {
+            map: "coverage.json".into(),
+            full_input: None,
+            reasons: HashMap::new(),
+            method_callers: None,
+            base: Some(map.clone()),
+            at_map: HashMap::new(),
+            marked_tests: BTreeSet::new(),
+            tests_changed,
+        };
+        assert_eq!(map_verdict(Some(&record(false))), Some((true, 4)));
+        // A test the map's run never ran may interfere with its own copies.
+        assert_eq!(map_verdict(Some(&record(true))), None);
+        assert_eq!(map_verdict(None), None);
+    }
+
     // the integration test of this count reaches it through a child process that the
     // mutant id does not reach, so only an in-process test catches its mutant quickly
     #[test]
@@ -2593,6 +2624,7 @@ mod test {
             base: None,
             at_map: HashMap::new(),
             marked_tests: BTreeSet::new(),
+            tests_changed: true,
         };
         let mut report = Report {
             scope: Some(record.report()),

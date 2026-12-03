@@ -36,7 +36,7 @@ use tracing::{debug, trace, warn};
 
 use self::diff::Changes;
 use self::foreign::MethodCallers;
-use self::resolve::{Resolution, resolve};
+use self::resolve::{Resolution, resolve, tests_changed};
 use self::select::{Candidate, Selection, select_located};
 use self::tree::{CrateRoot, Tree};
 use crate::exit_code::ExitCode;
@@ -332,6 +332,9 @@ pub(crate) struct ScopeRecord {
     pub at_map: HashMap<String, usize>,
     /// The map's tests a mark reached, by their selection's index and their index there.
     pub marked_tests: BTreeSet<(usize, u32)>,
+    /// The change touches a test function, or the run can't tell. The map's run never ran
+    /// such a test alongside its copies, so the map's concurrent verdict does not hold.
+    pub tests_changed: bool,
 }
 
 /// The record of a scoped run, as `schemata.json` → `scope` holds it.
@@ -490,6 +493,7 @@ pub(crate) fn scope_mutants(
         base: None,
         at_map: HashMap::new(),
         marked_tests: BTreeSet::new(),
+        tests_changed: true,
     };
     let mut marks = 0;
     let map = match read {
@@ -518,6 +522,7 @@ pub(crate) fn scope_mutants(
                     );
                     record.method_callers = Some(foreign.method_callers());
                     let resolution = resolve(&trees.base, &trees.head, &changes, &foreign, &PROBED);
+                    record.tests_changed = tests_changed(&trees.base, &trees.head, &resolution);
                     if let Resolution::Marked(found) = &resolution {
                         marks = found.len();
                     }

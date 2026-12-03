@@ -130,6 +130,25 @@ pub(crate) fn resolve(
     )
 }
 
+/// Whether a change touches a test function: it marks a test's own lines, the head has a
+/// test the base does not, or it is unresolved and may touch any.
+pub(crate) fn tests_changed(base: &Tree, head: &Tree, resolution: &Resolution) -> bool {
+    let Resolution::Marked(marks) = resolution else {
+        return true;
+    };
+    let is_test = |kind: &ItemKind| matches!(kind, ItemKind::Function { test: true, .. });
+    let marks_a_test = marks.iter().any(|mark| match (&mark.target, &mark.why) {
+        (Target::Function { file, path }, Why::Changed) => {
+            base.item_by_path(file, path, is_test).is_some()
+        }
+        _ => false,
+    });
+    let adds_a_test = head.items().any(|(file, item)| {
+        is_test(&item.kind) && base.item_by_path(file, &item.path, is_test).is_none()
+    });
+    marks_a_test || adds_a_test
+}
+
 /// Which tree a changed line is read in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Side {
@@ -2013,6 +2032,35 @@ mod test {
             &[("p/src/lib.rs", lib), (".config/nextest.toml", "b\n")],
         );
         assert_eq!(nextest.full(), Some("build_input"));
+    }
+
+    #[test]
+    fn a_change_touches_tests_when_it_marks_a_test_s_own_lines_or_adds_a_test() {
+        let base = indoc! {"
+            pub fn a() -> u32 { 1 }
+            #[cfg(test)]
+            mod tests {
+                #[test]
+                fn t() { assert_eq!(super::a(), 1); }
+            }
+        "};
+        let touches = |head: &str| {
+            let (base_tree, head_tree) =
+                (tree(&[("src/lib.rs", base)]), tree(&[("src/lib.rs", head)]));
+            let resolution = resolved(&[("src/lib.rs", base)], &[("src/lib.rs", head)]);
+            tests_changed(&base_tree, &head_tree, &resolution)
+        };
+        // A change that only reaches a test through what it executes leaves the tests
+        // the map's run ran at once.
+        assert!(!touches(&base.replace("{ 1 }", "{ 2 }")));
+        assert!(touches(&base.replace("1); }", "1, \"one\"); }")));
+        assert!(touches(&base.replace(
+            "    fn t()",
+            "    fn u() {}\n    #[test]\n    fn t()"
+        )));
+        assert!(touches(
+            &base.replace("pub fn a()", "#[cfg(x)]\npub fn a()")
+        ));
     }
 
     #[test]
