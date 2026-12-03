@@ -971,7 +971,13 @@ mod test {
             write(&format!("{dir}/Cargo.toml"), &package(name));
         }
         let workspace = Workspace::open(root).unwrap();
-        let packages = WorkspacePackages::read(workspace.metadata()).packages(&["p".to_owned()]);
+        let read = WorkspacePackages::read(workspace.metadata());
+        // A member's method names are the workspace's own, so no member is foreign.
+        let workspace_root = &workspace.metadata().workspace_root;
+        for member in [workspace_root.clone(), workspace_root.join("member")] {
+            assert!(!read.foreign_dirs.contains(&member), "{member}");
+        }
+        let packages = read.packages(&["p".to_owned()]);
         assert_eq!(
             packages.outside,
             BTreeSet::from([
