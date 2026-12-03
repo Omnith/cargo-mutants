@@ -82,16 +82,17 @@ pub(crate) fn literals(tree: &Tree) -> Vec<Literal> {
     found
 }
 
-/// Whether a change to `path` changes how crates build: `Cargo.lock`, any `Cargo.toml`,
-/// `rust-toolchain` or `rust-toolchain.toml`, or a file under `.cargo/` whose name
-/// starts with `config`.
+/// Whether a change to `path` changes how crates build or how their tests run:
+/// `Cargo.lock`, any `Cargo.toml`, `rust-toolchain` or `rust-toolchain.toml`, a file under
+/// `.cargo/` whose name starts with `config`, or `.config/nextest.toml`.
 pub(crate) fn is_build_input(path: &Utf8Path) -> bool {
     let Some(name) = path.file_name() else {
         return false;
     };
+    let parent = path.parent().and_then(Utf8Path::file_name);
     matches!(
         name,
         "Cargo.lock" | "Cargo.toml" | "rust-toolchain" | "rust-toolchain.toml"
-    ) || (name.starts_with("config")
-        && path.parent().and_then(Utf8Path::file_name) == Some(".cargo"))
+    ) || (name.starts_with("config") && parent == Some(".cargo"))
+        || (name == "nextest.toml" && parent == Some(".config"))
 }

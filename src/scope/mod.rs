@@ -45,6 +45,7 @@ use crate::mutant::Mutant;
 use crate::options::Options;
 use crate::path::Utf8PathSlashes;
 use crate::schemata::coverage::map::{CoverageMap, MapError, MapRead, description, read_map};
+use crate::schemata::reads::normalize;
 use crate::schemata::{compile_time_packages, rust_sources};
 use crate::workspace::Workspace;
 
@@ -73,6 +74,9 @@ pub(crate) enum Reason {
     Unplanned { item: String },
     /// Its plan is `none`, and `item` is a new impl or an added derive in its package.
     NewlyViable { item: String },
+    /// Its plan is `none`, and the diff marked `item`, which holds it. A change there can
+    /// make a mutant no test reached reachable, or one that did not compile viable.
+    Unreached { item: String },
     /// Every mutant runs, because of `input`.
     Full { input: FullInput },
 }
@@ -102,6 +106,10 @@ pub(crate) struct Packages {
     /// For each workspace package, the workspace packages that depend on it, directly or
     /// not, by directory. A new impl in one can make a mutant in another compile.
     pub dependents: BTreeMap<Utf8PathBuf, BTreeSet<Utf8PathBuf>>,
+    /// The packages outside the workspace that the build reads from a path, by directory
+    /// from the tree root: a path dependency that is not a member, or a `[patch]` path.
+    /// No map instruments them.
+    pub outside: BTreeSet<Utf8PathBuf>,
 }
 
 /// An input the selection rules can't resolve, so every mutant runs. It is recorded as
@@ -134,6 +142,9 @@ pub(crate) enum FullInput {
     /// A changed item-position macro invocation, or one a changed `macro_rules!` reaches,
     /// whose generated code [`PROBED`] cannot place.
     ItemMacro { file: String, line: usize },
+    /// A changed exported glob `use`, such as `pub use a::*;`, which binds names no rule
+    /// lists in any module that imports them.
+    GlobReexport { file: String, line: usize },
     /// A changed line holding `derive(` that no parsed type holds, such as one inside a
     /// macro invocation, so the type it derives for is unknown.
     UnattributedDerive { file: String, line: usize },
@@ -186,7 +197,8 @@ pub(crate) enum FullInput {
     CompileTimePackage { file: String, package: String },
     /// A changed file in a build script's target, or one a build script names.
     BuildScript { file: String },
-    /// A changed file that changes how crates build, such as `Cargo.lock`.
+    /// A changed file that changes how crates build or how their tests run, such as
+    /// `Cargo.lock` or `.config/nextest.toml`.
     BuildInput { file: String },
 }
 
@@ -201,6 +213,7 @@ impl FullInput {
             FullInput::RenamedFile { .. } => "renamed_file",
             FullInput::NewDropImpl { .. } => "new_drop_impl",
             FullInput::ItemMacro { .. } => "item_macro",
+            FullInput::GlobReexport { .. } => "glob_reexport",
             FullInput::UnattributedDerive { .. } => "unattributed_derive",
             FullInput::UnknownGenerator { .. } => "unknown_generator",
             FullInput::MacroDerivedType { .. } => "macro_derived_type",
@@ -581,6 +594,8 @@ struct WorkspacePackages {
     /// The directories of the packages outside the workspace, whose method names are
     /// foreign.
     foreign_dirs: Vec<Utf8PathBuf>,
+    /// See [`Packages::outside`].
+    outside: BTreeSet<Utf8PathBuf>,
 }
 
 impl WorkspacePackages {
@@ -603,6 +618,7 @@ impl WorkspacePackages {
             crates: Vec::new(),
             compile_time: BTreeSet::new(),
             foreign_dirs: Vec::new(),
+            outside: BTreeSet::new(),
         };
         let compile_time_names = compile_time_packages(metadata);
         for package in &workspace {
@@ -642,6 +658,30 @@ impl WorkspacePackages {
             .iter()
             .filter(|package| !metadata.workspace_members.contains(&package.id))
             .filter_map(|package| package.manifest_path.parent().map(Utf8Path::to_owned))
+            .collect();
+        // The metadata holds no package outside the workspace, so the paths come from the
+        // members' dependencies and the root manifest. One outside the tree is in no diff.
+        let members = packages.dirs.values().cloned().collect::<BTreeSet<_>>();
+        let in_tree = |path: &str| {
+            normalize(path)
+                .filter(|path| !path.is_empty())
+                .map(Utf8PathBuf::from)
+        };
+        let dependency_paths = workspace
+            .iter()
+            .flat_map(|package| &package.dependencies)
+            .filter_map(|dep| dep.path.as_ref()?.strip_prefix(root).ok())
+            .filter_map(|dir| in_tree(&dir.to_slash_path()));
+        let manifest_paths = std::fs::read_to_string(root.join("Cargo.toml"))
+            .ok()
+            .and_then(|text| text.parse::<toml::Table>().ok())
+            .map(|manifest| overriding_paths(&manifest))
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|path| in_tree(&path));
+        packages.outside = dependency_paths
+            .chain(manifest_paths)
+            .filter(|dir| !members.contains(dir))
             .collect();
         packages
     }
@@ -688,8 +728,27 @@ impl WorkspacePackages {
             compile_time: self.compile_time.clone(),
             depended_on: self.dirs_of(&depended_on),
             dependents,
+            outside: self.outside.clone(),
         }
     }
+}
+
+/// The `path` of each entry of a manifest's `[patch.*]` and `[replace]` tables, as
+/// written: relative to the manifest's directory.
+fn overriding_paths(manifest: &toml::Table) -> Vec<String> {
+    let patches = manifest
+        .get("patch")
+        .and_then(toml::Value::as_table)
+        .into_iter()
+        .flat_map(|patch| patch.values());
+    let replace = manifest.get("replace").into_iter();
+    patches
+        .chain(replace)
+        .filter_map(toml::Value::as_table)
+        .flat_map(|entries| entries.values())
+        .filter_map(|entry| entry.get("path")?.as_str())
+        .map(str::to_owned)
+        .collect()
 }
 
 /// The base and head trees of a scoped run.
@@ -829,6 +888,7 @@ impl Reason {
             Reason::Displaced { .. } => "displaced",
             Reason::Unplanned { .. } => "unplanned",
             Reason::NewlyViable { .. } => "newly_viable",
+            Reason::Unreached { .. } => "unreached",
             Reason::Full { .. } => "full",
         }
     }
@@ -850,6 +910,7 @@ impl Reason {
             } => format!("displaced {shape} {target} {test}"),
             Reason::Unplanned { item } => format!("unplanned {item}"),
             Reason::NewlyViable { item } => format!("newly_viable {item}"),
+            Reason::Unreached { item } => format!("unreached {item}"),
             Reason::Full { input } => format!("full {}", input.kind()),
         }
     }
@@ -858,6 +919,50 @@ impl Reason {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn a_path_dependency_or_patch_outside_the_workspace_is_an_outside_package() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = Utf8Path::from_path(tmp.path()).unwrap();
+        let write = |path: &str, text: &str| {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        let package = |name: &str| {
+            format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2021\"\n")
+        };
+        write(
+            "Cargo.toml",
+            &format!(
+                "{}\n[dependencies]\ninner = {{ path = \"vendor/inner\" }}\nmember = {{ path = \"member\" }}\n\n[patch.crates-io]\npatched = {{ path = \"vendor/patched\" }}\n\n[workspace]\nmembers = [\"member\"]\nexclude = [\"vendor\"]\n",
+                package("p")
+            ),
+        );
+        for dir in ["", "member/", "vendor/inner/", "vendor/patched/"] {
+            write(&format!("{dir}src/lib.rs"), "");
+        }
+        for (dir, name) in [
+            ("member", "member"),
+            ("vendor/inner", "inner"),
+            ("vendor/patched", "patched"),
+        ] {
+            write(&format!("{dir}/Cargo.toml"), &package(name));
+        }
+        let workspace = Workspace::open(root).unwrap();
+        let packages = WorkspacePackages::read(workspace.metadata()).packages(&["p".to_owned()]);
+        assert_eq!(
+            packages.outside,
+            BTreeSet::from([
+                Utf8PathBuf::from("vendor/inner"),
+                Utf8PathBuf::from("vendor/patched"),
+            ])
+        );
+        assert_eq!(
+            packages.depended_on,
+            BTreeSet::from([Utf8PathBuf::from("member")])
+        );
+    }
 
     #[test]
     #[expect(

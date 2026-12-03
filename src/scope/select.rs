@@ -149,6 +149,10 @@ struct Reached {
     /// The packages whose `none` plans a new impl or an added derive selects, each with
     /// the first such item by name.
     viable: BTreeMap<Utf8PathBuf, String>,
+    /// The base lines of each marked function and line range, by file, with its name.
+    /// They select the `none` plans they hold: a change there can make a mutant no test
+    /// reached reachable, or one that did not compile viable.
+    marked: Vec<(Utf8PathBuf, RangeInclusive<usize>, String)>,
 }
 
 /// Keep `reach` for `key` if it is better than the one there.
@@ -258,8 +262,9 @@ impl<'a> Selector<'a> {
     }
 
     /// Refuse a changed file that reaches every test through the build: one in a build
-    /// script, one in a package whose code runs at compile time, and one in a package the
-    /// invocation depends on whose code no test of the map executed.
+    /// script, one in a package whose code runs at compile time, one in a package the
+    /// invocation depends on whose code no test of the map executed, and one in a package
+    /// outside the workspace that the build reads from a path.
     fn hunks(&self, changes: &Changes) -> Result<(), FullInput> {
         for change in &changes.files {
             for path in once(&change.path).chain(&change.base_path) {
@@ -270,6 +275,17 @@ impl<'a> Selector<'a> {
                     .is_some_and(|krate| krate.build_script)
                 {
                     return Err(FullInput::BuildScript { file });
+                }
+                if let Some(outside) = self
+                    .packages
+                    .outside
+                    .iter()
+                    .find(|dir| path.starts_with(dir))
+                {
+                    return Err(FullInput::UnmappedPackage {
+                        file,
+                        package: outside.to_string(),
+                    });
                 }
                 let Some(package) = self.package_dir(path) else {
                     continue;
@@ -340,6 +356,9 @@ impl<'a> Selector<'a> {
                 }
                 Target::NoneMutants { .. } => continue,
             };
+            reached
+                .marked
+                .push((file.clone(), lines.clone(), item.clone()));
             // A package the map does not name is new since the map, so no test reached it.
             if !self
                 .package_dir(file)
@@ -571,7 +590,16 @@ impl<'a> Selector<'a> {
             (MapPlan::None, _) => self
                 .package_dir(file)
                 .and_then(|package| reached.viable.get(package))
-                .map(|item| Reason::NewlyViable { item: item.clone() }),
+                .map(|item| Reason::NewlyViable { item: item.clone() })
+                .or_else(|| {
+                    let line = changes.base_line(file, candidate.span.start.line)?;
+                    reached
+                        .marked
+                        .iter()
+                        .filter(|(marked, lines, _)| marked == file && lines.contains(&line))
+                        .min_by_key(|(_, lines, item)| (lines.end() - lines.start(), item))
+                        .map(|(_, _, item)| Reason::Unreached { item: item.clone() })
+                }),
         })
     }
 }
@@ -912,6 +940,31 @@ mod test {
             Some("compile_time_package")
         );
         assert_eq!(full(&packages(&[], &["macros"])), Some("unmapped_package"));
+        // In a virtual workspace, a path dependency outside every member is in no package
+        // the tree parses.
+        let vendored = [
+            ("app/src/lib.rs", macros),
+            ("vendor/foo/src/imp.rs", macros),
+        ];
+        let vendored_changed = [
+            ("app/src/lib.rs", macros),
+            ("vendor/foo/src/imp.rs", changed),
+        ];
+        let outside = Packages {
+            outside: BTreeSet::from([Utf8PathBuf::from("vendor/foo")]),
+            ..Packages::default()
+        };
+        assert_eq!(
+            selected(
+                &at_map_mutants(),
+                &vendored,
+                &vendored_changed,
+                &outside,
+                &[]
+            )
+            .full(),
+            Some("unmapped_package")
+        );
         let unrelated = selected(
             &at_map_mutants(),
             &base,
@@ -1037,6 +1090,31 @@ mod test {
         assert_eq!(
             selection.rendered(),
             [None, None, Some("newly_viable Default for Unit".to_owned())]
+        );
+    }
+
+    #[test]
+    fn a_none_plan_mutant_in_a_marked_function_is_selected() {
+        // `c`'s new signature can make a mutant that no test reached, or that did not
+        // compile, reachable or viable.
+        let head = AT_MAP.replace("pub fn c(n: u32) -> u32 {", "pub fn c(n: u64) -> u64 {");
+        let mut map = at_map_mutants();
+        map.mutants[2].plan = MapPlan::None;
+        map.mutants[0].plan = MapPlan::None;
+        let selection = selected(
+            &map,
+            &[("src/lib.rs", AT_MAP)],
+            &[("src/lib.rs", &head)],
+            &Packages::default(),
+            &[A, B, C],
+        );
+        assert_eq!(
+            selection.rendered(),
+            [
+                None,
+                Some("test p::tests::t1 src/lib.rs: c".to_owned()),
+                Some("unreached src/lib.rs: c".to_owned()),
+            ]
         );
     }
 

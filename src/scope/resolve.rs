@@ -337,14 +337,21 @@ impl<'a> Resolver<'a> {
                     }),
                 };
                 // An item path the base does not have is a new item.
-                match at_base {
-                    Some(at_base) => self.item(file, at_base),
-                    None => self.displace(file, item),
+                if let Some(at_base) = at_base {
+                    self.item(file, at_base);
+                    Ok(())
+                } else {
+                    self.displace(file, item);
+                    self.in_new_impl(file, line, item)
                 }
-                Ok(())
             }
             ItemKind::Use { .. } => {
                 self.module(file, &item.module, "use");
+                self.use_item(side, file, line, item)
+            }
+            ItemKind::Mod { module } => {
+                self.module(file, &item.module, "mod");
+                self.files_under(side, file, module, "mod");
                 Ok(())
             }
             ItemKind::Module(what) => {
@@ -377,10 +384,21 @@ impl<'a> Resolver<'a> {
                     Side::Base => Some(item),
                     Side::Head => self.macro_at_base(file, item),
                 };
-                // An invocation every line of which is new marks nothing, as a new item.
                 match at_base {
                     Some(at_base) => self.macro_item(file, line, at_base),
-                    None => Ok(()),
+                    // A new invocation of a macro the tree defines marks nothing, as a new
+                    // item. Any other can generate any item, such as an impl.
+                    None => match &item.kind {
+                        ItemKind::Macro(MacroItem {
+                            name,
+                            definition: false,
+                            ..
+                        }) if !self.defines_macro(name) => Err(FullInput::ItemMacro {
+                            file: file.to_string(),
+                            line,
+                        }),
+                        _ => Ok(()),
+                    },
                 }
             }
             ItemKind::Verbatim => Err(FullInput::UnheldLine {
@@ -524,13 +542,17 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    /// The base item of a macro item of the head: the macro item that holds the base line
-    /// of one of its lines the diff did not insert.
+    /// The base item of a macro item of the head: the same macro's item that holds the
+    /// base line of one of its lines, or a base line that one of its inserted lines
+    /// replaced.
     fn macro_at_base(&self, file: &Utf8Path, item: &Item) -> Option<&'a Item> {
         let base = self.base;
         item.lines
             .clone()
-            .filter_map(|line| self.changes.base_line(file, line))
+            .flat_map(|line| match self.changes.base_line(file, line) {
+                Some(at_base) => vec![at_base],
+                None => self.changes.replaced(file, line),
+            })
             .filter_map(|line| base.item_at(file, line))
             .find(|at_base| same_macro(&at_base.kind, &item.kind))
     }
@@ -647,6 +669,130 @@ impl<'a> Resolver<'a> {
         Ok(())
     }
 
+    /// Resolve `item`, new at the head, as its enclosing `impl` of a trait resolves when
+    /// the base does not have that impl either. An impl written on one line has no header
+    /// line of its own, so `line` is the item's.
+    fn in_new_impl(&mut self, file: &Utf8Path, line: usize, item: &Item) -> Result<(), FullInput> {
+        let Some((impl_path, _)) = item.path.rsplit_once("::") else {
+            return Ok(());
+        };
+        let is_impl = |kind: &ItemKind| matches!(kind, ItemKind::Impl { .. });
+        let head = self.head;
+        let Some(ItemKind::Impl {
+            self_type,
+            trait_name: Some(trait_name),
+        }) = head.item_by_path(file, impl_path, is_impl).map(|i| &i.kind)
+        else {
+            return Ok(());
+        };
+        if self.base.item_by_path(file, impl_path, is_impl).is_some() {
+            return Ok(());
+        }
+        self.new_impl(file, line, trait_name, self_type)
+    }
+
+    /// Whether the base or the head has a `macro_rules!` definition named `name`.
+    fn defines_macro(&self, name: &str) -> bool {
+        self.base
+            .items()
+            .chain(self.head.items())
+            .any(|(_, item)| is_macro(&item.kind, name, true))
+    }
+
+    /// Resolve a changed `use` of the tree on `side` beyond its own module, which
+    /// [`Self::module`] marks.
+    ///
+    /// Each name it binds, and each name that derives from one, marks the functions that
+    /// name it and the modules whose `use` items bind it. For an exported `use` that is
+    /// every such place. For a private one it is the files of the modules under its own,
+    /// which can import it by a path or a glob. A private glob binds names no rule lists,
+    /// so it marks every function of those files.
+    ///
+    /// # Errors
+    ///
+    /// [`FullInput::GlobReexport`] for an exported glob, which any module can import.
+    fn use_item(
+        &mut self,
+        side: Side,
+        file: &Utf8Path,
+        line: usize,
+        item: &Item,
+    ) -> Result<(), FullInput> {
+        let ItemKind::Use {
+            bound,
+            glob,
+            exported,
+            ..
+        } = &item.kind
+        else {
+            unreachable!("only a use resolves as one");
+        };
+        if *glob && *exported {
+            return Err(FullInput::GlobReexport {
+                file: file.to_string(),
+                line,
+            });
+        }
+        let class = match side {
+            Side::Base => "use at base",
+            Side::Head => "use at head",
+        };
+        if !self
+            .resolved
+            .insert((file.to_owned(), class, item.lines.start().to_string()))
+        {
+            return Ok(());
+        }
+        let tree = match side {
+            Side::Base => self.base,
+            Side::Head => self.head,
+        };
+        let within = (!exported).then(|| {
+            tree.files_under(file, &item.module)
+                .into_iter()
+                .collect::<BTreeSet<_>>()
+        });
+        if *glob {
+            self.files_under(side, file, &item.module, "use");
+        }
+        let base = self.base;
+        for name in bound {
+            let names = self.names_from(name, true);
+            self.mark_naming_within(&names, &Why::Names(name.clone()), within.as_ref());
+            let importing = base
+                .files()
+                .filter(|(other, _)| within.as_ref().is_none_or(|within| within.contains(*other)))
+                .flat_map(|(other, _)| base.uses(other).iter().map(move |b| (other, b)))
+                .filter(|(_, binding)| binding.name.as_ref().is_some_and(|n| names.contains(n)))
+                .map(|(other, binding)| (other.to_owned(), binding.module.clone()))
+                .collect::<Vec<_>>();
+            for (other, module) in importing {
+                self.module(&other, &module, "use");
+            }
+        }
+        Ok(())
+    }
+
+    /// Mark every base function of the files that the tree on `side` puts under the
+    /// inline `module` of `file`, for a change to a module-level item of kind `what`.
+    fn files_under(&mut self, side: Side, file: &Utf8Path, module: &str, what: &str) {
+        let tree = match side {
+            Side::Base => self.base,
+            Side::Head => self.head,
+        };
+        for under in tree.files_under(file, module) {
+            for function in self.base.functions_in(&under, "") {
+                self.marks.insert((
+                    Target::Function {
+                        file: under.clone(),
+                        path: function.path.clone(),
+                    },
+                    Why::Module(what.to_owned()),
+                ));
+            }
+        }
+    }
+
     /// Mark what `item`, new at the head, takes over by the displacement shapes.
     fn displace(&mut self, file: &Utf8Path, item: &Item) {
         if !self
@@ -697,6 +843,7 @@ impl<'a> Resolver<'a> {
                 self.mark_naming(&names, &Why::Names(name.clone()));
             }
             ItemKind::Use { .. }
+            | ItemKind::Mod { .. }
             | ItemKind::Module(_)
             | ItemKind::Impl { .. }
             | ItemKind::Macro(_)
@@ -733,7 +880,7 @@ impl<'a> Resolver<'a> {
             let before = names.len();
             for (_, item) in self.base.items() {
                 match &item.kind {
-                    ItemKind::Use { renames } => {
+                    ItemKind::Use { renames, .. } => {
                         for (from, to) in renames {
                             if names.contains(from) {
                                 names.insert(to.clone());
@@ -763,8 +910,19 @@ impl<'a> Resolver<'a> {
 
     /// Mark every base function whose tokens hold one of `names`, with `why`.
     fn mark_naming(&mut self, names: &BTreeSet<String>, why: &Why) {
+        self.mark_naming_within(names, why, None);
+    }
+
+    /// As [`Self::mark_naming`], only in the files `within`, if given.
+    fn mark_naming_within(
+        &mut self,
+        names: &BTreeSet<String>,
+        why: &Why,
+        within: Option<&BTreeSet<Utf8PathBuf>>,
+    ) {
         for (file, item) in self.base.items() {
             if let ItemKind::Function { idents, .. } = &item.kind
+                && within.is_none_or(|within| within.contains(file))
                 && !idents.is_disjoint(names)
             {
                 self.marks.insert((
@@ -1850,5 +2008,130 @@ mod test {
         );
         assert_eq!(outside.full(), None);
         assert_eq!(outside.marked(), BTreeSet::new());
+        let nextest = resolved(
+            &[("p/src/lib.rs", lib), (".config/nextest.toml", "a\n")],
+            &[("p/src/lib.rs", lib), (".config/nextest.toml", "b\n")],
+        );
+        assert_eq!(nextest.full(), Some("build_input"));
+    }
+
+    #[test]
+    fn a_changed_use_marks_what_names_a_name_it_binds_wherever_the_name_reaches() {
+        let foo = |n: u32| {
+            format!("pub struct Foo;\nimpl Foo {{\n    pub fn get() -> u32 {{ {n} }}\n}}\n")
+        };
+        let (a, b) = (foo(1), foo(2));
+        let user = "pub fn twice() -> u32 { crate::Foo::get() * 2 }\npub fn plain() -> u32 { 3 }\n";
+        let it = "#[test]\nfn get_is_one() { assert_eq!(p::Foo::get(), 1); }\n#[test]\nfn unrelated() { assert_eq!(1, 1); }\n";
+        let lib = |use_line: &str| format!("mod a;\nmod b;\npub mod user;\n{use_line}\n");
+        let cases = [
+            // Exported: every file that names it.
+            (
+                "pub use a::Foo;",
+                "pub use b::Foo;",
+                Some(set(["src/user.rs: twice", "tests/it.rs: get_is_one"])),
+            ),
+            // Private: only the modules under its own can name it.
+            (
+                "use a::Foo;",
+                "use b::Foo;",
+                Some(set(["src/user.rs: twice"])),
+            ),
+            // A private glob: every function of the modules under its own.
+            (
+                "use a::*;",
+                "use b::*;",
+                Some(set([
+                    "src/a.rs: Foo::get",
+                    "src/b.rs: Foo::get",
+                    "src/user.rs: plain",
+                    "src/user.rs: twice",
+                ])),
+            ),
+            // An exported glob binds names no rule lists.
+            ("pub use a::*;", "pub use b::*;", None),
+        ];
+        for (from, to, expected) in cases {
+            let (base_lib, head_lib) = (lib(from), lib(to));
+            let rest = [
+                ("src/a.rs", a.as_str()),
+                ("src/b.rs", b.as_str()),
+                ("src/user.rs", user),
+                ("tests/it.rs", it),
+            ];
+            let files = |lib| once(("src/lib.rs", lib)).chain(rest).collect::<Vec<_>>();
+            let resolution = resolved(&files(base_lib.as_str()), &files(head_lib.as_str()));
+            match expected {
+                Some(marked) => assert_eq!(resolution.marked(), marked, "{to}"),
+                None => assert_eq!(resolution.full(), Some("glob_reexport"), "{to}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_changed_mod_declaration_marks_every_function_of_the_files_under_it() {
+        let lib = "pub fn a() -> u32 { 1 }\nmod extra;\nmod sibling;\n";
+        let extra = "pub mod deeper;\npub fn e() -> u32 { 1 }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn extra_test() { assert_eq!(super::e(), 1); }\n}\n";
+        let files = |lib: &'static str| {
+            [
+                ("src/lib.rs", lib),
+                ("src/extra.rs", extra),
+                ("src/extra/deeper.rs", "pub fn n() -> u32 { 2 }\n"),
+                ("src/other.rs", extra),
+                ("src/other/deeper.rs", "pub fn n() -> u32 { 2 }\n"),
+                ("src/sibling.rs", "pub fn s() -> u32 { 3 }\n"),
+                // A file `#[path]` loads declares its modules beside it.
+                ("src/deeper.rs", "pub fn d() -> u32 { 4 }\n"),
+            ]
+        };
+        let under_extra = set([
+            "src/extra.rs: e",
+            "src/extra.rs: tests::extra_test",
+            "src/extra/deeper.rs: n",
+            "src/lib.rs: a",
+        ]);
+        let removed = resolved(
+            &files(lib),
+            &files("pub fn a() -> u32 { 1 }\nmod sibling;\n"),
+        );
+        assert_eq!(removed.marked(), under_extra);
+        let moved = resolved(
+            &files("pub fn a() -> u32 { 1 }\n#[path = \"extra.rs\"]\nmod extra;\nmod sibling;\n"),
+            &files("pub fn a() -> u32 { 1 }\n#[path = \"other.rs\"]\nmod extra;\nmod sibling;\n"),
+        );
+        let mut under_path = under_extra;
+        under_path.remove("src/extra/deeper.rs: n");
+        under_path.insert("src/deeper.rs: d".to_owned());
+        assert_eq!(moved.marked(), under_path);
+    }
+
+    #[test]
+    fn a_new_impl_on_one_line_or_a_new_invocation_of_a_macro_the_tree_does_not_define_is_seen() {
+        let base = "macro_rules! local {\n    () => {};\n}\npub struct Unit;\npub struct Guard<T>(T);\npub fn make() -> Unit { Unit }\n";
+        let cases = [
+            ("derive_more::impl_default!(Unit);", Some("item_macro")),
+            ("thread_local! { static X: u32 = 1; }", Some("item_macro")),
+            (
+                "impl Default for Unit { fn default() -> Self { Unit } }",
+                None,
+            ),
+            (
+                "impl<T> Drop for Guard<T> { fn drop(&mut self) {} }",
+                Some("new_drop_impl"),
+            ),
+            ("local!();", None),
+        ];
+        for (added, full) in cases {
+            let head = format!("{base}{added}\n");
+            let resolution = resolved(&[("src/lib.rs", base)], &[("src/lib.rs", &head)]);
+            assert_eq!(resolution.full(), full, "{added}");
+        }
+        let one_line_default =
+            format!("{base}impl Default for Unit {{ fn default() -> Self {{ Unit }} }}\n");
+        let resolution = resolved(
+            &[("src/lib.rs", base)],
+            &[("src/lib.rs", &one_line_default)],
+        );
+        assert_eq!(resolution.marked(), set(["none-plan mutants in ."]));
     }
 }

@@ -130,10 +130,21 @@ pub(crate) enum ItemKind {
     /// `union`, `type`, trait header, associated item, trait method with no body, or
     /// foreign item.
     Named { name: String, refers: Refers },
-    /// A `use`, with each `name as rename` it holds.
-    Use { renames: Vec<(String, String)> },
-    /// Another module-level item, by its kind: an inner `attribute`, a `mod` header, an
-    /// `extern crate`, an `extern` block header or an unnamed `const _`.
+    /// A `use`, with each `name as rename` it holds, and what it binds.
+    Use {
+        renames: Vec<(String, String)>,
+        /// Each name it binds in its module. `as _` binds none.
+        bound: BTreeSet<String>,
+        /// It holds a glob, whose names no rule lists.
+        glob: bool,
+        /// It has a visibility, so modules outside its own can name what it binds.
+        exported: bool,
+    },
+    /// A `mod` item's header and attributes, inline or not, by the inline module path,
+    /// within its file, of the module it declares, such as `a::b`.
+    Mod { module: String },
+    /// Another module-level item, by its kind: an inner `attribute`, an `extern crate`,
+    /// an `extern` block header or an unnamed `const _`.
     Module(&'static str),
     /// An `impl` block's header and braces, by the last segment of its self type and of
     /// its trait.
@@ -489,6 +500,34 @@ impl Tree {
     /// reaches it.
     pub(crate) fn file_module(&self, file: &Utf8Path) -> Option<&[String]> {
         self.files.get(file)?.module.as_deref()
+    }
+
+    /// The other files of the crate that reached `file` whose top level is in its inline
+    /// `module`, or in a module inside that one, through `mod` and `include!` items.
+    pub(crate) fn files_under(&self, file: &Utf8Path, module: &str) -> Vec<Utf8PathBuf> {
+        let Some(indexed) = self.files.get(file) else {
+            return Vec::new();
+        };
+        let (Some(top), Some(krate)) = (&indexed.module, indexed.krate) else {
+            return Vec::new();
+        };
+        let prefix = top
+            .iter()
+            .map(String::as_str)
+            .chain(module.split("::").filter(|segment| !segment.is_empty()))
+            .collect::<Vec<_>>();
+        self.files
+            .iter()
+            .filter(|(path, other)| {
+                path.as_path() != file
+                    && other.krate == Some(krate)
+                    && other.module.as_ref().is_some_and(|module| {
+                        module.len() >= prefix.len()
+                            && module.iter().zip(&prefix).all(|(a, b)| a == b)
+                    })
+            })
+            .map(|(path, _)| path.clone())
+            .collect()
     }
 
     /// The crate roots the tree was parsed from.
@@ -905,17 +944,23 @@ impl<'ast> Visit<'ast> for Indexer<'_> {
     fn visit_item_use(&mut self, node: &'ast ItemUse) {
         let mut renames = Vec::new();
         use_renames(&node.tree, &mut renames);
-        if self.fn_depth == 0 {
-            let module = self.modules.join("::");
-            use_bindings(&node.tree, &mut Vec::new(), &module, &mut self.uses);
-        }
-        self.record(
-            None,
-            &node.attrs,
-            node.span(),
-            None,
-            ItemKind::Use { renames },
+        let mut bindings = Vec::new();
+        use_bindings(
+            &node.tree,
+            &mut Vec::new(),
+            &self.modules.join("::"),
+            &mut bindings,
         );
+        let kind = ItemKind::Use {
+            renames,
+            bound: bindings.iter().filter_map(|b| b.name.clone()).collect(),
+            glob: bindings.iter().any(|b| b.name.is_none()),
+            exported: !matches!(node.vis, syn::Visibility::Inherited),
+        };
+        if self.fn_depth == 0 {
+            self.uses.extend(bindings);
+        }
+        self.record(None, &node.attrs, node.span(), None, kind);
         syn::visit::visit_item_use(self, node);
     }
 
@@ -1068,13 +1113,10 @@ impl<'ast> Visit<'ast> for Indexer<'_> {
             self.mod_dirs.push(dir);
             self.modules.push(name.clone());
             // An inline module's header and attributes are in the module itself.
-            self.record(
-                None,
-                &node.attrs,
-                node.span(),
-                Some(braces),
-                ItemKind::Module("mod"),
-            );
+            let kind = ItemKind::Mod {
+                module: self.modules.join("::"),
+            };
+            self.record(None, &node.attrs, node.span(), Some(braces), kind);
             self.test_depth += usize::from(test);
             self.within(name, |this| {
                 this.inner_attributes(&node.attrs);
@@ -1085,12 +1127,19 @@ impl<'ast> Visit<'ast> for Indexer<'_> {
             self.mod_dirs.pop();
             return;
         }
+        let module = self
+            .modules
+            .iter()
+            .chain([&name])
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join("::");
         self.record(
             None,
             &node.attrs,
             node.span(),
             None,
-            ItemKind::Module("mod"),
+            ItemKind::Mod { module },
         );
         syn::visit::visit_item_mod(self, node);
         let (file, mod_dir) = if let Some(path) = path_attribute {

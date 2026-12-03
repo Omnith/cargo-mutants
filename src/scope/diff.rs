@@ -115,6 +115,41 @@ impl Changes {
         (head_line + base).checked_sub(head)
     }
 
+    /// The base lines the diff deleted in the run of changed lines that inserted
+    /// `head_line`: what the line replaced. Empty for a line the diff did not insert.
+    pub(crate) fn replaced(&self, path: &Utf8Path, head_line: usize) -> Vec<usize> {
+        let Some(hunks) = self.patch(path).map(|p| &p.hunks) else {
+            return Vec::new();
+        };
+        for hunk in hunks {
+            let (mut base, mut head) = (hunk.base_first() + 1, hunk.head_first() + 1);
+            let mut deleted = Vec::new();
+            let mut inserted_it = false;
+            for line in &hunk.lines {
+                match line {
+                    HunkLine::Context(_) if inserted_it => return deleted,
+                    HunkLine::Context(_) => {
+                        deleted.clear();
+                        base += 1;
+                        head += 1;
+                    }
+                    HunkLine::Insert(_) => {
+                        inserted_it |= head == head_line;
+                        head += 1;
+                    }
+                    HunkLine::Delete(_) => {
+                        deleted.push(base);
+                        base += 1;
+                    }
+                }
+            }
+            if inserted_it {
+                return deleted;
+            }
+        }
+        Vec::new()
+    }
+
     /// The text of `path` at the base: its head text with each hunk's head lines replaced
     /// by its base lines, at the hunk's stated head range.
     ///
