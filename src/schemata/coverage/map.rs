@@ -400,13 +400,17 @@ pub(crate) fn build_map(inputs: &MapInputs<'_>) -> CoverageMap {
             let mutant = input.mutant;
             let selection = selections.iter().position(|s| s.key == input.key);
             let plan = map_plan(&input.tested, selection.map(|i| &mut map_selections[i]));
-            MapMutant {
+            let mutant = MapMutant {
                 file: mutant.source_file.tree_relative_slashes(),
                 span: mutant.span,
                 description: description(mutant),
                 selection,
                 plan,
+            };
+            if let (Some(selection), MapPlan::Tests(tests)) = (selection, &mutant.plan) {
+                link_plan_tests(&mut map_selections[selection], &mutant, tests);
             }
+            mutant
         })
         .collect();
     CoverageMap {
@@ -500,6 +504,27 @@ fn map_plan(tested: &TestedBy<'_>, mut selection: Option<&mut MapSelection>) -> 
                 .map_or(MapPlan::All, |index| MapPlan::Tests(vec![index])),
             _ => MapPlan::All,
         },
+    }
+}
+
+/// Add `tests`, a plan of `mutant`, to each function of `selection` whose extents overlap
+/// the mutant's lines.
+///
+/// A plan's test executed the mutant's code, even where coverage could not see it, such
+/// as a killer that ran the code in a child process whose environment it cleared. A
+/// change elsewhere in the function must still reach that test.
+fn link_plan_tests(selection: &mut MapSelection, mutant: &MapMutant, tests: &[u32]) {
+    let overlaps = |extent: &MapExtent| {
+        extent.file == mutant.file
+            && extent.span.start.line <= mutant.span.end.line
+            && extent.span.end.line >= mutant.span.start.line
+    };
+    for function in &mut selection.functions {
+        if function.extents.iter().any(overlaps) {
+            function.tests.extend_from_slice(tests);
+            function.tests.sort_unstable();
+            function.tests.dedup();
+        }
     }
 }
 

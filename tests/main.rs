@@ -5222,6 +5222,56 @@ fn coverage_scope_run(tree: &Path, diff: &Path, map: &Path) -> assert_cmd::Comma
 }
 
 #[test]
+fn coverage_scope_list_selects_a_mutant_whose_killer_ran_it_where_coverage_could_not_see_in_schemata_env_cleared_tree()
+ {
+    if !llvm_tools_available(
+        "coverage_scope_list_selects_a_mutant_whose_killer_ran_it_where_coverage_could_not_see_in_schemata_env_cleared_tree",
+    ) {
+        return;
+    }
+    let tmp = copy_of_testdata("schemata_env_cleared");
+    let map = coverage_scope_base_map(tmp.path(), &[]);
+    // `greeting` runs only in a child whose environment the test clears, so no profile
+    // shows a test executing it. Its mutants' plans hold the test that killed them.
+    let diff = coverage_scope_diff(
+        tmp.path(),
+        &[coverage_scope_edit(
+            tmp.path(),
+            "src/main.rs",
+            &[(
+                "fn greeting(name: &str) -> String {",
+                "fn greeting(name: &str) -> String { // a note",
+            )],
+        )],
+    );
+    let output = coverage_scope_run(tmp.path(), &diff, &map)
+        .args(["--list", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let listed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let greeting = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["name"].as_str().unwrap().contains("replace greeting"))
+        .collect::<Vec<_>>();
+    assert_eq!(greeting.len(), 2, "{listed:#}");
+    for mutant in greeting {
+        let reason = &mutant["selection_reason"];
+        assert_eq!(reason["kind"], "test", "{mutant:#}");
+        assert_eq!(
+            reason["test"], "cli::greets_with_cleared_environment",
+            "{mutant:#}"
+        );
+    }
+}
+
+#[test]
 fn base_coverage_requires_in_diff() {
     let tmp = copy_of_testdata("small_well_tested");
     run()
