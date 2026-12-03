@@ -4648,8 +4648,9 @@ in `impl.md`, Gates.
 |---|---|
 | `cargo +1.88 check --all-targets` warned `unfulfilled_lint_expectations` at `src/scope/lines.rs:20`. `LineMap::base_of_map` now carries `cfg_attr(not(test), allow(dead_code, reason = …))`. `base_line` keeps its `expect`. Commit `d3a86a9`. **Task 15's departure row says both carry `expect`. That was right until this commit** | rustc 1.88 counts the read in the dead `base_line` as a use of the field. 1.100 does not. One `expect` cannot hold on both |
 | The mutation line ran with this branch's debug binary by path, `-o` in a scratch dir, and `RUST_TEST_THREADS=2` | the installed binary serves rbp's gates. The machine was shared |
-| The mutation line got a SIGTERM from outside the run after 59,150 s. 164 of its 1,249 mutants have an outcome. It was not run again | the fork measured that its tests interfere when run at once, so it tested one mutant at a time. At that rate the other 1,085 would take days. The pull request's CI job runs the same line |
+| The mutation line got a SIGTERM from outside the run after 59,150 s. 164 of its 1,249 mutants have an outcome. It was not run again | the fork measured that its tests interfere when run at once, so it tested one mutant at a time. At that rate the other 1,085 would take days. **This row said the pull request's CI job runs the same line in its place. That was wrong:** the job stops at 360 minutes, and the fork's CI has never run. `impl.md` gives the numbers |
 | The docs commit came before the mutation line | the line reads `git diff omnith/main..`, which needs the commits. Its `.rs` check refused the uncommitted `lines.rs` fix |
+| The 3 timeouts were each run alone, not the whole line again. Each was a slow catch. `3193482` adds three in-process tests that catch them and their 8 sibling mutants in about 1 s each | the whole line takes days on this machine. `impl.md`, The three timeouts, holds the runs |
 
 ---
 
