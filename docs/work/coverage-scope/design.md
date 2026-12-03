@@ -805,7 +805,11 @@ rbp decision 2. The plan holds one test per rule. These points are this fork's o
 - **A method name's ambiguity is read from the dependencies' and the standard library's source.**
   A word-bounded `fn <name>` in any dependency's source, or in `rust-src`, makes the name
   ambiguous. Without `rust-src` every method call is ambiguous (Part 1, probe (c)). An ambiguous
-  call marks nothing, which rbp decision 2 accepts as covered by the coverage rule.
+  call marks nothing, which rbp decision 2 accepts as covered by the coverage rule. **This says
+  the dependencies' source is read. That is wrong today:** `Workspace::open` runs
+  `cargo metadata --no-deps`, so `foreign_dirs` is empty and only `rust-src` is read. A name a
+  dependency also defines then marks its callers, which widens a selection (`impl.md`, Review
+  fold).
 - **A new `impl Trait for T`, or a derive name added to an existing item, selects every mutant
   whose map plan is `none` in `T`'s package and in every workspace package that depends on it**
   (`newly_viable`). Such a mutant was unviable at C, or no test reached it. The new impl can make

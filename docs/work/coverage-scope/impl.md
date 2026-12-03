@@ -195,3 +195,124 @@ task. These are the ones that changed what the plan or the design said.
 **`rust-src` is installed on Kane's machine now.** Another process installed it into the 1.100.1
 toolchain during Batch H. The first map run of probe (d) failed on that install. Design Measured
 14 records the state on 2026-12-01, when it was not installed.
+
+## Review fold
+
+A code and architecture review of `ef74785` raised 17 findings. The fold reproduced each finding
+about behaviour as a failing test through the interface it names, against that tree, before the
+fix. A finding whose RED did not reproduce was not folded.
+
+| Finding | Outcome | RED before the fix | Commit |
+|---|---|---|---|
+| **H1** A retargeted `pub use` marked nothing outside its file | folded | `a_changed_use_marks_what_names_a_name_it_binds_wherever_the_name_reaches`: `left: {}` | `bea2b33` |
+| **H2** A `none`-plan mutant in a changed function was never selected | folded, as reason `unreached` | `a_none_plan_mutant_in_a_marked_function_is_selected`: C was `None` | `bea2b33` |
+| **H3** A fallback mutant's killer was missing from its function's `tests` | folded, after a probe | the probe's scoped `--list --json` gave `[]`. The integration test failed at its count | `5c30235`, `4363ad2` |
+| **M1** Removing a body-less `mod foo;` marked only the declaring file | folded | `left: {"src/lib.rs: a"}` | `bea2b33` |
+| **M2** A one-line new impl, or a new invocation of a macro the tree does not define, marked nothing | folded | `derive_more::impl_default!(Unit);`: `left: None`, `right: Some("item_macro")` | `bea2b33` |
+| **M3** The map's concurrent verdict held for a change that changes or adds a test | folded, with a unit test of the decision | `left: Some((true, 4))`, `right: None` | `0f9cda2` |
+| **M4** A path dependency or `[patch]` path outside the workspace was invisible | folded | the reader: `left: {}`. The selector, with the check removed: `left: None` | `bea2b33` |
+| **M5** `scope` and `schemata` imported each other | folded, as a move | none: a refactor | `04cd342` |
+| **L1** A map from another commit of the same version scoped a run | folded | `left: None`, `right: Some("version_differs")` | `734085f` |
+| **L2** A library's unit test proved a binary's unit test of the same name | folded | `assert!(proved("tests::shared"))` failed | `734085f`, `90d9638` |
+| **L3** `.config/nextest.toml` was not a build input | folded | `left: None`, `right: Some("build_input")` | `bea2b33` |
+| **L4** A scoped run with schemata off records no reasons | the design corrected | none | `61e1c95` |
+| **L5** The rbp plan's mismatches | handed to the orchestrator. They are rbp's to fix | none | none |
+| **L6** Open question 7 | unchanged | none | none |
+| **L7** A run without `--base-coverage` parses failed-phase logs and writes a map | stated, with a NEWS sentence | none | `61e1c95` |
+| **L8** The no-file map test passed for any full input | folded | with the no-file arm of `changed_since_map` broken: `left: None`, `right: Some("lagged_span")` | `734085f` |
+| **L9** The coverage tests return without `llvm-tools` | refuted | none | none |
+
+**L9 is refuted.** Every guarded test calls `llvm_tools_available` in `tests/main.rs`. Without
+the tools it writes `SKIPPED <test>` to stderr, past the harness's capture. Under `CI` it fails
+the test, unless `CARGO_MUTANTS_TESTS_ALLOW_MISSING_LLVM_TOOLS` is set. `.config/nextest.toml`
+shows that output for `coverage_scope_` and `test_selection_coverage_` tests that pass. The gate
+table counts the `SKIPPED` lines. Two older guarded tests fall outside that filter:
+`coverage_build_is_not_incremental_in_test_selection_coverage_tree` and
+`test_selection_auto_records_its_choice_and_matches_classic_in_test_selection_coverage_tree`.
+Both predate this branch, so the fold leaves them.
+
+**L6 fails closed.** A scoped run whose narrowed baseline ran no test skips the sandbox check.
+In a sandboxed tree its embedded mutants then report missed. A missed mutant fails the gate. It
+can never report a false catch.
+
+**L7 is a behaviour difference from `omnith/main`.** A full run with `--test-selection=coverage`
+now writes `mutants.out/coverage.json`. To name each fallback mutant's killer there, it reads
+the first failing test from each failed test phase's log. `NEWS.md` says both.
+
+**M5's move.** `04cd342` moves code and changes no serialized name or output. The map's field
+names and every `kind` string are the same. The unit suite passed 557 tests before the move and
+557 after. The map's types and `Isolated` are in `coverage_map`, which both modules import. The
+string-literal helpers are in `scope::literals`, and the workspace readers in `workspace`.
+`schemata` imports `scope`, and nothing imports the other way. `Tree` and `CrateRoot` stay in
+`scope`, because that is the direction kept.
+
+### What the fold found
+
+| Finding | Where it went | Commit |
+|---|---|---|
+| M2's fix sent a replaced one-line invocation full. Its head line had no base line, so it read as new. An inserted head line now pairs with the base lines its run of changes deleted | `Changes::replaced`, design Part 3 | `bea2b33` |
+| M4's suggested source finds nothing. `Workspace::open` runs `cargo metadata --no-deps`, which lists members only. The fold reads the members' dependency paths and the root manifest's `[patch]` and `[replace]` tables | design Part 2, Packages | `bea2b33` |
+| M4 bites only in a virtual workspace. With a root package at `""`, every path is in a package, and the change already ran full as `unnamed_package_file` | the selector test's layout | `bea2b33` |
+| H3's fix changed a test's premise. A change to `greeting` now reaches the CLI test, so the narrowed baseline runs it and the sandbox check fires before the executable appears among the mutants. The test's map now drops `main.rs`'s test links too | `coverage_scope_run_retests_missed_mutants_classically_…` | `90d9638` |
+| The fork makes no mutant for a function named `new`, so the deduplication in `LazyBaselines::new` was unmeasured. It is `from_passed` now | `src/lazy_baseline.rs` | `90d9638` |
+| L2's deduplication can empty the passed set while the baseline ran tests. `passed_none` gates the sandbox check, so it keeps its own flag | `LazyBaselines::passed_none` | `734085f` |
+| The targeted mutation run found 4 misses in `Changes::replaced`: no test stepped a change block of more than one line. Mutants in `passed_tests_by_binary` and `is_build_input` were missed too, and a test that asserted only that a comment marks nothing | direct tests, below | `4363ad2` |
+| `foreign_dirs` is always empty. `Workspace::open` runs `cargo metadata --no-deps`, so `metadata.packages` holds members only, and no dependency's method names are ever read. A name then counts as unique more often, so callers are over-marked, never dropped. Not fixed here: it predates the fold, and it widens a selection rather than narrowing one | handed to the orchestrator | none |
+
+### Targeted mutation run
+
+The regex names every function the fold changed. It runs with CI's flags and the unit tests only:
+
+```
+cargo mutants -vV --re "$RE" --timeout=500 --build-timeout=500 \
+  --exclude=windows.rs --exclude=console.rs -- --bin cargo-mutants
+```
+
+`$RE` covers `Resolver::{line, in_new_impl, defines_macro, use_item, files_under,
+mark_naming_within, macro_at_base}`, `tests_changed`, `Tree::files_under`,
+`Indexer::visit_item_{use, mod}`, `Changes::replaced`, `is_build_input`,
+`Selector::{hunks, reach, reason}`, `map_differs`, `WorkspacePackages::{read, packages}`,
+`overriding_paths`, `LazyBaselines::{from_passed, passed_none}`, `passed_tests_by_binary`,
+`map_verdict`, `build_map` and `link_plan_tests`. The whole `--in-diff` self-mutation was not run.
+
+| Run | Mutants | Caught | Missed | Unviable |
+|---|---|---|---|---|
+| First, at `90d9638` | 149 | 106 | 30 | 13 |
+| After `4363ad2` | 143 | 119 | 11 | 13 |
+| After `6905518` | 143 | 120 | 10 | 13 |
+
+**The 10 misses left.** Only an integration test reaches 2 of them. The other 8 are on lines
+the fold did not write.
+
+**`delete !` in `WorkspacePackages::read`'s `foreign_dirs` filter was a miss that narrows.**
+Without the `!`, every member's directory is foreign, every workspace method name is ambiguous,
+and no method caller is marked. No test pinned it. The reader test now asserts that no member is
+foreign. With the `!` deleted by hand, it failed.
+
+| Mutant | Why it stays |
+|---|---|
+| `link_plan_tests` → `()`, and its `==` → `!=` | the fold's own code. Only `coverage_scope_list_selects_a_mutant_whose_killer_…` reaches it, through a child process. That test failed on the code before the fix, which is the `()` mutant. Applied by hand, `!=` failed it at the same assertion |
+| `build_map`'s `s.key == input.key` → `!=` | older. It leaves a mutant with no selection, and a `tests` plan with no selection is never selected. `coverage_scope_map_gives_each_caught_fallback_mutant_its_first_failing_test_…` unwraps each mutant's `selection`, so it fails |
+| `WorkspacePackages::read`: `proc_macro \|= …` → `&=`, and `\|\|` → `&&` in the compile-time check | older. `coverage_scope_list_runs_every_mutant_on_a_proc_macro_change_…` covers the proc-macro path |
+| `Resolver::line`: `side == Side::Base \|\| …` → `&&` in the impl arm | older. The left side is redundant: a base impl's own path always finds it. The mutant can only treat an edited existing trait impl's header as a new impl, which widens a selection |
+| `Selector::reach`: the `<` that keeps the first viable item by name, 3 mutants | older. It picks which item name a `newly_viable` reason shows |
+| `Selector::reach`: `record.target == DOCTESTS` → `!=` | older. It marks more tests of an incomplete selection, which widens a selection |
+
+The cargo-mutants author's rule applies: a miss is a question, not an order to write a test.
+Of the 8 older misses, only the `build_map` one can narrow a selection, and an integration test
+catches it.
+
+### Fold gates
+
+At the tree of `4363ad2`, with 18 GiB free, on 2026-12-03. `6905518` then changed one unit
+test. At `6905518`, fmt and clippy were clean again and the unit suite passed 559 tests.
+
+| Gate | Result |
+|---|---|
+| `cargo fmt --all --check` | clean |
+| `cargo clippy --all-targets --all-features -- -D warnings`, rustc 1.100.1 | clean |
+| `cargo +1.88 check --all-targets`, and with `--all-features` | clean |
+| `cargo nextest run --all-features --test-threads 2` | 768 passed, 3 skipped (`#[ignore]`d), 0 failed. `SKIPPED` 0, with `llvm-tools` installed |
+| `cargo test --workspace` | 559 unit tests passed, 1 ignored. 209 integration tests passed, 2 ignored. 2 doctests passed. 0 failed |
+
+768 is 757 and the 11 tests the fold adds: 10 unit tests and 1 integration test.
