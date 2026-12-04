@@ -7135,9 +7135,8 @@ git commit -m 'Describe how a change is scoped by its body, its test target or i
 **Why.** Design Measured 25 predicts from the diffs alone that `core` runs full on all 20 whole
 merges, and that each merge's test side takes the target rule. A map can confirm the first once.
 Only a map can show the second: how much of `core` a target-rule selection runs. Every command runs
-in the `jast-platform` checkout, which stays read-only, or in a scratch copy of it. Design Open
-question 15 asks Kane to confirm one map per machine class. If he asks for a map per merge, Steps 4
-to 6 repeat per merge, newest first.
+in the `jast-platform` checkout, which stays read-only, or in a scratch copy of it. Kane answered
+design Open question 15 on 2026-12-04: one map per machine class, Kane's Mac and CI Linux.
 
 - [ ] **Step 1: the binary.** Build this branch once and install it to a scratch root, so rbp's
   installed fork stays as it is:
@@ -7186,18 +7185,19 @@ to 6 repeat per merge, newest first.
   same mutants whatever the test-only change is. Apply it in a scratch copy of B, and run Step 5's
   two commands with that diff. Record the selected count against the full population, and the
   counts by reason. Merges with the same targets share one diff.
-- [ ] **Step 7: both machine classes.** Kane answered Open question 10: measure on his machine and
-  in CI. A map scopes a run only on its own OS and architecture (`machine_differs`), so run Steps
-  4 to 6 again in CI, with every `--list` in the same job that built its map. The CI job runs
-  Postgres and versitygw as service containers, because `core` runs with `pg-tests,s3-tests`.
-  The job lives in `jast-platform`, so its workflow is that repository's change: the orchestrator
-  asks Kane before it is written.
+- [ ] **Step 7: both machine classes.** Kane answered Open questions 10 and 15: one map on his Mac
+  and one on CI Linux. A map scopes a run only on its own OS and architecture (`machine_differs`),
+  so run Steps 4 to 6 again on CI Linux, with every `--list` in the same job that built its map.
+  The job is a new dispatch-only workflow in `jast-platform`. It runs Postgres and versitygw as
+  service containers, because `core` runs with `pg-tests,s3-tests`. Kane approved the workflow on
+  2026-12-04. This step opens it as its own pull request in `jast-platform`, which is reviewed
+  there before it is dispatched.
 - [ ] **Step 8: record design Measured 27.** The pathspec and its search. The control's mode. One
   row per merge: its number, M, the targets its test side touches, and that selection's count
   against the full population. Below it: each selection's `complete` flag, each map's machine
   class, the fork commit, the `jast-platform` commit, and the commands. The durable finding is the
-  ratio per target and the ordering of the targets, not the seconds. Correct design Open question
-  15's recommendation in place if the measurement shows it wrong.
+  ratio per target and the ordering of the targets, not the seconds. If the measurement shows that
+  one map per machine class misreads a merge, correct design Open question 15 in place and say so.
 - [ ] **Step 9: commit.** Delete `/tmp/cvs-measure` by its literal path when the counts are
   recorded.
 

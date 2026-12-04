@@ -1483,14 +1483,18 @@ Each row is a residual of the rules' claims, not a kind they fail to list. rbp h
 `inventory`, `linkme`, `#[no_mangle]` or `#[export_name]` in `apps` or `packages` (re-derive with
 `grep -rlE 'inventory::|linkme|distributed_slice|no_mangle|export_name' --include='*.rs' apps packages`).
 
-| Residual | Why the rule allows it | What brings it back |
-|---|---|---|
-| A macro the tree does not define, invoked in a body or as an attribute on a function, whose expansion emits an item that reaches past the function: a trait impl for a type outside the block, an exported macro, or a linker-registered item | the fork cannot see a dependency's expansion. `assert_eq!`, `vec!`, `format!`, `json!` and the `tracing` macros expand to expressions, and `#[tokio::test]` to one test function, which is how every such use in rbp reads | a survivor that shape caused, or a consumer that uses such a macro |
-| A test that reads a `.rs` file at run time through a path it builds | the trees place a `.rs` file by the crates that compile it. rbp has two such tests: `apps/yunyun/tests/wire_is_current.rs` and the layering check in `apps/backend-core/src/lib.rs`. The layering check runs no mutant's code. The drift gate compares the file with what the code generator renders, and its baseline at H must pass, so a mutant that changes the rendered text still fails it | a consumer test that kills a mutant by a source file's text |
-| A body edit that moves a later line, read by `line!()`, `column!()`, `Location::caller()` or a panic message | a position is not behaviour the tests are meant to pin | a test that asserts a source position |
-| A body edit that changes the hidden type of an `impl Trait` or `async` return, read by code that does not run the function: `size_of::<R>()` through a generic helper, or an auto trait such as `Send` | the body rule holds that a body changes only what its function does when it runs. Such a reader sees the type when the crate builds | a consumer test of that shape |
-| A test that runs another package's code through a process it starts by path, with no dependency edge to that package | the package rule follows Cargo's dependency graph | a consumer test of that shape |
-| A body edit of production code that makes the tests interfere when run at once | the map's concurrency verdict is reused for such an edit (Part 6, step (a)) | a false kill traced to interference. Open question 11 |
+| Residual | Why the rule allows it | Closed in a consumer by | What brings it back |
+|---|---|---|---|
+| A macro the tree does not define, invoked in a body or as an attribute on a function, whose expansion emits an item that reaches past the function: a trait impl for a type outside the block, an exported macro, or a linker-registered item | the fork cannot see a dependency's expansion. `assert_eq!`, `vec!`, `format!`, `json!` and the `tracing` macros expand to expressions, and `#[tokio::test]` to one test function, which is how every such use in rbp reads | rustc's warn-by-default `non_local_definitions` lint refuses an `impl` of an outer type and a `#[macro_export]` inside a body. A consumer that denies warnings, as rbp's `just check` does under `-D warnings`, cannot land the first two shapes. Linker registration (`inventory`, `linkme`, `ctor`) is closed by a `cargo deny` ban. rbp uses none of the three today | a survivor that shape caused, or a consumer that uses such a macro |
+| A test that reads a `.rs` file at run time through a path it builds | the trees place a `.rs` file by the crates that compile it. rbp has two such tests: `apps/yunyun/tests/wire_is_current.rs` and the layering check in `apps/backend-core/src/lib.rs`. The layering check runs no mutant's code. The drift gate compares the file with what the code generator renders, and its baseline at H must pass, so a mutant that changes the rendered text still fails it | a test that reads source with a literal `include_str!` path, which the trees already resolve. Converting rbp's two tests closes the row for rbp | a consumer test that kills a mutant by a source file's text |
+| A body edit that moves a later line, read by `line!()`, `column!()`, `Location::caller()` or a panic message | a position is not behaviour the tests are meant to pin | a test that pins a source position pins an incidental value, which rbp's Testing Methodology forbids. rbp has no `line!()`, `column!()` or `Location::caller` in `apps` or `packages` today | a test that asserts a source position |
+| A body edit that changes the hidden type of an `impl Trait` or `async` return, read by code that does not run the function: `size_of::<R>()` through a generic helper, or an auto trait such as `Send` | the body rule holds that a body changes only what its function does when it runs. Such a reader sees the type when the crate builds | an auto-trait change, such as a future that becomes non-`Send`, breaks the caller's compile, so the mutant is unviable rather than a false pass. The `size_of` shape needs a generic helper that names the opaque type. No consumer shape is known. Accepted | a consumer test of that shape |
+| A test that runs another package's code through a process it starts by path, with no dependency edge to that package | the package rule follows Cargo's dependency graph | each spawning test stays in the package that builds the binary, where `CARGO_BIN_EXE_*` is available, or in a package that declares the dependency. rbp's spawns are all `CARGO_BIN_EXE_*` from its own package | a consumer test of that shape |
+| A body edit of production code that makes the tests interfere when run at once | the map's concurrency verdict is reused for such an edit (Part 6, step (a)) | hermetic tests: no fixed paths, ports or process environment shared between tests. rbp has no `env::set_var` in `apps` or `packages`. Its temp-directory sweeps reap on age | a false kill traced to interference. Open question 11 |
+
+The consumer-side gates in the column above are rbp's to add, in rbp's split and code-quality
+design item. They become `maintainable-rust` guidance only after rbp measures the speedup (Open
+question 13).
 
 **This table held a row for a test added that masks a kill through shared run-time state, and a
 row for a name that `paste!` or `concat_idents!` builds. The decision of 2026-12-04 removes both:**
@@ -1743,12 +1747,15 @@ each a change outside a function body, so the package rule takes them.
    2026-12-04). The split is rbp's question, in its coming design item on splitting `backend-core`
    into packages, with Measured 25's module table as its input. **This question recommended
    building the narrowing rules in this item.** Owner of the split: Kane, in rbp.
-13. **The residuals of 2026-12-03 and 2026-12-04.** Part 2, What the rule does not see. An
-   attribute macro on a function joins row 1. A test that reads a `.rs` file at run time is new;
-   rbp has two such tests, which change no verdict (the row says why). The hidden type of an
-   `impl Trait` or `async` return is new on 2026-12-04. The decision of 2026-12-04 removes the
-   rows for a test added that shares run-time state and for a name a macro builds.
-   **Recommendation:** accept the rows with their re-entry criteria. Owner: Kane.
+13. **The residuals of 2026-12-03 and 2026-12-04. Answered by Kane on 2026-12-04, with a
+   direction:** for each residual, ask whether well-engineered modular code can hold it, and cover
+   the bases. The orchestrator's analysis for rbp is the column "Closed in a consumer by" in Part 2,
+   What the rule does not see. Each row keeps its re-entry criterion. The sentence under that
+   table says who adds the consumer-side gates. The rows themselves: an attribute macro on a
+   function joins row 1. A test that reads a `.rs` file at run time is new; rbp has two such
+   tests, which change no verdict (the row says why). The hidden type of an `impl Trait` or
+   `async` return is new on 2026-12-04. The decision of 2026-12-04 removes the rows for a test
+   added that shares run-time state and for a name a macro builds.
 14. **The crate as the unit of the package rule.** Cargo builds a package's binaries on its
    library, never the reverse. So a change outside a body in a binary's crate can reach that
    binary and the package's integration tests, which run it, and not the library. 2 of the 20
@@ -1756,19 +1763,23 @@ each a change outside a function body, so the package rule takes them.
    a body, and would scope under a crate rule (Measured 25). **Recommendation:** decide it with
    rbp's split item (Open question 12), because both change the unit of the package rule. Not
    planned until then. Owner: Kane.
-15. **Plan Task 30's maps.** Kane's direction of 2026-12-04: build maps only for the merges the
-   rule predicts target-only or scoped on the test side, plus one predicted-full control. Under
-   column T that is every merge, because every test side takes the target rule (Measured 25). A
-   target-rule selection depends on the target and on the map, not on the merge. **Recommendation:**
-   build one map per machine class, at the newest merge's base. Read each merge's test side from it
-   with a diff that touches the same test targets. Use that merge's whole diff as the control. A
-   map per merge adds only the lag between the bases. Owner: Kane.
-16. **Two choices that Kane's statement of 2026-12-04 does not name.** Part 2's step 3 lets a line
-   that holds no token mark nothing. Step 5 sends every item nested in a body to the package rule,
-   whatever its kind, where the old step 6 sent only the kinds it listed. Neither lists a channel:
-   the first reads tokens, and the second reads whether an item is there. Without the first, a
-   comment edit outside a body runs its package. Without the second, the body rule needs the list
-   H5 broke. **Recommendation:** keep both. Owner: Kane.
+15. **Plan Task 30's maps. Answered by Kane on 2026-12-04:** accepted. Task 30 builds one map
+   per machine class, at the newest merge's base: one on Kane's Mac, and one on CI Linux. It reads
+   each merge's test side from that map with a diff that touches the same test targets, and uses
+   the newest merge's whole diff as the control. The CI map is built by a new dispatch-only
+   workflow in `jast-platform`, with Postgres and versitygw as service containers. Kane approved
+   that workflow. It lands in its own reviewed pull request in `jast-platform`, which Task 30
+   Step 7 opens. His direction before the answer was: build maps only for the merges the rule
+   predicts target-only or scoped on the test side, plus one predicted-full control. Under column
+   T that is every merge, because every test side takes the target rule (Measured 25). A
+   target-rule selection depends on the target and on the map, not on the merge. A map per merge
+   adds only the lag between the bases.
+16. **Two choices that Kane's statement of 2026-12-04 does not name. Answered by Kane on
+   2026-12-04:** keep both. (a) A line that holds no token marks nothing (Part 2, step 3). (b)
+   Every item nested in a body takes the package rule, whatever its kind (step 5), where the old
+   step 6 sent only the kinds it listed. Neither lists a channel: the first reads tokens, and the
+   second reads whether an item is there. Without the first, a comment edit outside a body runs
+   its package. Without the second, the body rule needs the list H5 broke.
 
 ## Dependencies
 
