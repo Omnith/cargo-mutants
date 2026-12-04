@@ -470,3 +470,91 @@ stopped at its first failure:
 classic run timed out on `evens` where the schemata run caught it. That test passes no
 `--base-coverage`, so it runs none of this task's code. Alone it passed in 78 s. The load average
 was 12 a few minutes before. The rerun with `--no-fail-fast` passed 769 of 769, before the fold.
+
+## Task 25: the resolver
+
+Batch M, on 2026-12-04, on Task 24's tree at `1637924`.
+
+| Change | Commit |
+|---|---|
+| `rules::resolve` and `rules::verdict_holds`. `display_dir` in `src/scope/mod.rs`. The test renderers. `edited`, `as_refs` and `diff_of` in `test_util.rs` | `b8bef3b` |
+
+`resolve` and `verdict_holds` carry the bridge allow, which names Task 26. Every item they reach is
+live through them, so the 15 Task 25 bridge allows of Task 24 are gone. `git grep -n
+"coverage-scope bridge: Task 25"` lists none.
+
+### Tests
+
+| Test | RED | GREEN |
+|---|---|---|
+| `scope::rules::test::a_changed_line_marks_its_function_its_package_or_its_test_targets`, the plan's | with the stubs: the first row, `left: {}`, `right: {"body src/lib.rs: f"}`, as predicted | passes |
+| `scope::rules::test::the_map_s_concurrency_verdict_holds_only_for_edits_inside_production_function_bodies`, the plan's | with the stubs: the second assertion, `!holds("        3\n", "        4\n")`, the `cfg(any(test, …))` one, as predicted | passes |
+| `scope::rules::test::a_rust_file_that_another_crate_includes_marks_that_crate_s_package` | passed at once. With `Rules::included` returning at once by a hand edit: `left: {"body src/generated.rs: g"}`, `right` also holding `"package checker included_file"` | passes, the edit reversed |
+| `scope::rules::test::an_inserted_line_marks_its_own_function_of_two_with_one_path` | passed at once. With `&&` as `\|\|` in `Rules::base_function` by a hand edit: `left: [("p", 1..=4)]`, `right: [("p", 5..=8)]` | passes, the edit reversed |
+
+The last two are not in the plan. The first targeted mutation run found them as misses on
+contracts this task owns, and no test of Task 26 reaches them. The included-file rule is
+soundness: a crate that reads a `.rs` file as data sees every change to it. The base function is
+the s2 probe's case: with `||`, a head line in the second of two `cfg` twins took the first twin's
+lines, and Task 26 looks a body mark up by its lines. `scope::rules::test::` runs 4 tests, not the
+plan's 2.
+
+### Departures
+
+| The plan says | The code does | Why |
+|---|---|---|
+| step 7 is listed after the line steps, with no word on a renamed file | step 7 runs for every `.rs` file that reaches steps 4 and 5, a renamed one included, after its lines or its rename marks. It reads both trees' `includers`, at the first base line, or else the first head line | a renamed file's includer in another package does not reach it, so the rename's package marks do not cover it. Running it after keeps the plan's order for which cause a package keeps |
+| one `Body` mark per function, one `Package` mark per package, one `Target` mark per target, each with its first cause | three `BTreeMap`s with `entry().or_insert_with`, keyed by base file, path and lines, by package directory, and by package directory and source. `Marked` lists the bodies, then the packages, then the targets, each in key order | the first one is kept by construction, with no predicate to mutate. Task 26 names "the first marked package, by directory order", which is the map's order |
+| Files: `rules.rs`, `test_util.rs`, `mod.rs` | `tree.rs` too | it held 11 of the 15 Task 25 bridge allows, each naming a reader that now exists |
+
+**A pure rename runs every mutant.** Step 3 comes before step 4, so a renamed `.rs` file whose patch
+has no hunks is `base_text`. Probed on this tree: `Changes::parse` of
+`diff --git a/src/old.rs b/src/new.rs`, `similarity index 100%`, `rename from`, `rename to` gives
+`whole_file: true`, with no lines. Its base text is the head text, so the package rule for both
+paths would hold it. The plan says "as today", and the code follows the plan. It is an open question
+for the design, not a departure.
+
+**Changes to older code that keep the outcome.**
+
+| Change | Reason |
+|---|---|
+| `test_util::resolve_both` diffs through `diff_of` | a move. Its body was `diff_of`'s, line for line |
+
+### Targeted mutation run
+
+The regex is `src/scope/rules\.rs:|display_dir`: every function this task wrote. It ran with CI's
+flags and the unit tests only, with cargo-mutants `27.1.0+omnith.3`:
+
+```
+cargo mutants -vV --re 'src/scope/rules\.rs:|display_dir' --timeout=500 --build-timeout=500 \
+  --exclude=windows.rs --exclude=console.rs -o <dir> -- --bin cargo-mutants
+```
+
+| Run | Mutants | Caught | Missed | Unviable | Timeouts |
+|---|---|---|---|---|---|
+| First, with the included-file test | 35 | 26 | 2 | 7 | 0 |
+| After the base-function test | 35 | 27 | 1 | 7 | 0 |
+
+Of the 7 unviable mutants, 4 build a `Default` of a type that has none: `Resolution`, `Tree`,
+`FnItem` and `Mark`. The other 3 return an `anyhow` error where the error type is `FullInput`.
+
+**The miss left:**
+
+| Mutant | Why it stays |
+|---|---|
+| `resolve`: `\|` → `&` on the two trees' `macro_names` | no outcome-keeping edit removes it: the union is the design's "a macro either tree defines". The two differ only for a macro that one tree alone defines. Its definition then sits on a changed line, or in a file that a changed `mod` line newly reaches. That line marks the macro's package or target, and a `#[macro_export]` macro reaches only that package's dependents, which its package mark selects. So a body mark the intersection would add instead of an `item_in_body` mark selects nothing the package mark does not. A test would pin the marks, not a selection |
+
+### Gates
+
+At the tree of `b8bef3b`, on 2026-12-04.
+
+| Gate | Result |
+|---|---|
+| `cargo fmt --all --check` | clean |
+| `cargo clippy --all-targets --all-features -- -D warnings`, rustc 1.100.1 | clean |
+| `cargo +1.88 check --all-targets`, and with `--all-features` | clean |
+| `cargo nextest run --all-features --test-threads 2` | 776 passed, 3 skipped (`#[ignore]`d), 0 failed, 2 slow. `SKIPPED` 0. 776 is Task 24's 772 and the 4 tests of this task. No test failed under load |
+
+Two test doc comments were reworded while the whole run was in progress. After them,
+`cargo nextest run --all-features -E 'test(/scope::/)'` passed 69 of 69, and clippy and fmt were
+clean again.
