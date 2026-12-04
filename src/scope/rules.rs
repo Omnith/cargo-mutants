@@ -67,10 +67,6 @@ pub(crate) enum Resolution {
 /// each test target that compiles it. A line wholly inside the body of a production
 /// function that runs only when a test runs it marks that function. Any other line marks
 /// its package (design, Part 2).
-#[allow(
-    dead_code,
-    reason = "coverage-scope bridge: Task 26's `scope_mutants` calls it"
-)]
 pub(crate) fn resolve(
     base: &Tree,
     head: &Tree,
@@ -99,10 +95,6 @@ pub(crate) fn resolve(
 /// body edit of production code that is not test support. A change to a test, to a test
 /// helper, or outside a body may change what the tests share, and the map's run never ran
 /// that alongside its copies.
-#[allow(
-    dead_code,
-    reason = "coverage-scope bridge: Task 26's `scope_mutants` calls it"
-)]
 pub(crate) fn verdict_holds(resolution: &Resolution) -> bool {
     match resolution {
         Resolution::Marked(marks) => marks

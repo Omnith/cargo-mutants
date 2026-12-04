@@ -557,6 +557,10 @@ impl Tree {
     }
 
     /// Every function, ordered by file, then first line, then path.
+    #[allow(
+        dead_code,
+        reason = "coverage-scope bridge: Task 27 deletes it, or names the reader that keeps it"
+    )]
     pub(crate) fn functions(&self) -> impl Iterator<Item = &FnItem> {
         self.files.values().flat_map(|file| &file.functions)
     }

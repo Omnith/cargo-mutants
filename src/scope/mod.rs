@@ -1,26 +1,34 @@
 //! Select the mutants a diff can affect, from a coverage map of an earlier run.
 //!
-//! The diff's base side is read at the base B, rebuilt from the tree with the diff
+//! The diff's base side is read at the map's tree, rebuilt from the tree with the diff
 //! reversed. Its head side is read at the head H, the tree being tested. Each changed
-//! line resolves to marks: functions, or line ranges whose functions the map knows by
-//! extent. The tests the map says executed a mark select the mutants whose plans hold
-//! them. An input no rule resolves selects every mutant, and says which input.
+//! line marks the production function whose body holds it, the test targets that compile
+//! it, or its package (`rules`). The tests the map says executed a marked function, the
+//! marked targets' tests and the marked packages select the mutants (`select`). An input
+//! no rule resolves selects every mutant, and says which input.
 //!
 //! See `docs/work/coverage-scope/design.md`.
 
+#[allow(dead_code, reason = "coverage-scope bridge: Task 27 deletes it")]
 pub(crate) mod callers;
 pub(crate) mod diff;
+#[allow(dead_code, reason = "coverage-scope bridge: Task 27 deletes it")]
 pub(crate) mod displace;
+#[allow(dead_code, reason = "coverage-scope bridge: Task 27 deletes it")]
 pub(crate) mod foreign;
+#[allow(dead_code, reason = "coverage-scope bridge: Task 27 deletes it")]
 pub(crate) mod lines;
 pub(crate) mod literals;
+#[allow(dead_code, reason = "coverage-scope bridge: Task 27 deletes it")]
 pub(crate) mod paths;
+#[allow(dead_code, reason = "coverage-scope bridge: Task 27 deletes it")]
 pub(crate) mod resolve;
 mod rules;
 pub(crate) mod select;
 #[cfg(test)]
 mod test_util;
 pub(crate) mod tree;
+#[allow(dead_code, reason = "coverage-scope bridge: Task 27 deletes it")]
 pub(crate) mod typename;
 
 pub(crate) use foreign::ForeignNames;
@@ -38,7 +46,7 @@ use tracing::{debug, trace, warn};
 use self::diff::Changes;
 use self::foreign::MethodCallers;
 use self::literals::normalize;
-use self::resolve::{Resolution, resolve, tests_changed};
+use self::rules::Resolution;
 use self::select::{Candidate, Selection, select_located};
 use self::tree::{CrateRoot, Tree};
 use crate::coverage_map::{CoverageMap, MapError, MapRead, description, read_map};
@@ -57,35 +65,25 @@ pub(crate) enum Reason {
     /// It is on a line the diff changed.
     InDiff,
     /// It is on a line that differs between the map's tree and the base.
+    #[allow(dead_code, reason = "coverage-scope bridge: Task 27 deletes it")]
     ChangedSinceMap,
     /// The diff changed production code of `package` in a way the body rule does not
     /// hold, for `cause`. The mutant is in that package or one that depends on it, or a
     /// test of those packages executed it at the map. `package` is the directory from the
     /// tree root, `.` for the root.
-    #[allow(
-        dead_code,
-        reason = "coverage-scope bridge: Task 26's selection builds it"
-    )]
     Package { package: String, cause: Cause },
     /// The diff changed test-only code of the test target whose crate root is `source` in
     /// `package`, for `cause`. A test of that target executed the mutant at the map, or
     /// the mutant is a `none`-plan mutant of that crate.
-    #[allow(
-        dead_code,
-        reason = "coverage-scope bridge: Task 26's selection builds it"
-    )]
     Target {
         package: String,
         source: String,
         cause: Cause,
     },
-    /// A test in its plan executed `item`, which the diff marked.
-    Test {
-        test: String,
-        item: String,
-        because: Because,
-    },
+    /// A test in its plan executed `item`, a function whose body the diff changed.
+    Test { test: String, item: String },
     /// A new item takes over `target`, which `test` executed. `shape` is 1 to 3.
+    #[allow(dead_code, reason = "coverage-scope bridge: Task 27 deletes it")]
     Displaced {
         shape: u8,
         target: String,
@@ -94,6 +92,7 @@ pub(crate) enum Reason {
     /// Its plan is `all`, and the diff marked `item` in its selection.
     Unplanned { item: String },
     /// Its plan is `none`, and `item` is a new impl or an added derive in its package.
+    #[allow(dead_code, reason = "coverage-scope bridge: Task 27 deletes it")]
     NewlyViable { item: String },
     /// Its plan is `none`, and the diff marked `item`, which holds it. A change there can
     /// make a mutant no test reached reachable, or one that did not compile viable.
@@ -137,6 +136,7 @@ pub(crate) enum Cause {
 }
 
 /// Which rule marked the item a test executed.
+#[allow(dead_code, reason = "coverage-scope bridge: Task 27 deletes it")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Because {
@@ -230,6 +230,7 @@ pub(crate) enum FullInput {
     /// A marked function or test whose lines at the base hold `line`, which changed since
     /// the map. A change since the map may have strengthened it, and the branch may undo
     /// that.
+    #[allow(dead_code, reason = "coverage-scope bridge: Task 27 deletes it")]
     LaggedSpan {
         file: String,
         line: usize,
@@ -237,6 +238,7 @@ pub(crate) enum FullInput {
     },
     /// A test the marks reach that the base tree does not hold, such as one a macro
     /// generates.
+    #[allow(dead_code, reason = "coverage-scope bridge: Task 27 deletes it")]
     TestNotInTree { test: String },
     /// A mark that no test executed, in a selection whose coverage is incomplete.
     UnobservedChange { item: String },
@@ -246,9 +248,11 @@ pub(crate) enum FullInput {
     UnnamedPackageFile { file: String },
     /// A changed file in a package the invocation depends on, whose code no test of the
     /// map executed.
+    #[allow(dead_code, reason = "coverage-scope bridge: Task 27 deletes it")]
     UnmappedPackage { file: String, package: String },
     /// A changed file in a package whose code runs at compile time: a proc-macro, or a
     /// dependency of a build script or a proc-macro.
+    #[allow(dead_code, reason = "coverage-scope bridge: Task 27 deletes it")]
     CompileTimePackage { file: String, package: String },
     /// A changed file in a build script's target, or one a build script names.
     BuildScript { file: String },
@@ -262,10 +266,6 @@ pub(crate) enum FullInput {
     /// The diff's base side is not the map's tree at `line` of `file`: a line whose hash
     /// differs, or a file the trees index that the map does not name (`line` 0). The diff
     /// must start at the tree the map was collected on.
-    #[allow(
-        dead_code,
-        reason = "coverage-scope bridge: Task 26's base check builds it"
-    )]
     BaseDiffers { file: String, line: usize },
 }
 
@@ -399,11 +399,11 @@ pub(crate) struct ScopeRecord {
     /// Each mutant's index in the map's `mutants`, by its name with its line and column,
     /// for those the map holds at the same position and with the same description.
     pub at_map: HashMap<String, usize>,
-    /// The map's tests a mark reached, by their selection's index and their index there.
+    /// The map's tests a body mark reached, by their selection's index and their index there.
     pub marked_tests: BTreeSet<(usize, u32)>,
-    /// The change touches a test function, or the run can't tell. The map's run never ran
-    /// such a test alongside its copies, so the map's concurrent verdict does not hold.
-    pub tests_changed: bool,
+    /// Every mark is a body edit of production code that is not test support, so the
+    /// map's verdict on tests run at once holds (`rules::verdict_holds`).
+    pub verdict_holds: bool,
 }
 
 /// The record of a scoped run, as `schemata.json` → `scope` holds it.
@@ -527,8 +527,8 @@ impl fmt::Display for ScopeError {
 /// The map is read first. Then the diff is checked against the tree, as `--in-diff`
 /// checks it, on every file it names. A map another cargo-mutants wrote, or one whose
 /// arguments, packages, configuration or target differ from this run's, runs every
-/// mutant. Otherwise the workspace packages the map names are parsed at the base and at
-/// the head, with the packages they depend on, and the diff resolves against them.
+/// mutant. Otherwise every workspace member is parsed at the base and at the head, and
+/// each changed line resolves to the body, target or package rule against them.
 ///
 /// # Errors
 ///
@@ -562,7 +562,7 @@ pub(crate) fn scope_mutants(
         base: None,
         at_map: HashMap::new(),
         marked_tests: BTreeSet::new(),
-        tests_changed: true,
+        verdict_holds: false,
     };
     let mut marks = 0;
     let map = match read {
@@ -585,13 +585,9 @@ pub(crate) fn scope_mutants(
                 Err(err) => return Err(ScopeError::Read(err)),
                 Ok(Err(input)) => Selection::Full(input),
                 Ok(Ok(trees)) => {
-                    let foreign = ForeignNames::scan(
-                        workspace_packages.foreign_dirs.clone(),
-                        sysroot().as_deref(),
-                    );
-                    record.method_callers = Some(foreign.method_callers());
-                    let resolution = resolve(&trees.base, &trees.head, &changes, &foreign, &PROBED);
-                    record.tests_changed = tests_changed(&trees.base, &trees.head, &resolution);
+                    let packages = workspace_packages.packages(&options.packages);
+                    let resolution = rules::resolve(&trees.base, &trees.head, &changes, &packages);
+                    record.verdict_holds = rules::verdict_holds(&resolution);
                     if let Resolution::Marked(found) = &resolution {
                         marks = found.len();
                     }
@@ -602,7 +598,7 @@ pub(crate) fn scope_mutants(
                         &changes,
                         &map,
                         &trees.base,
-                        &workspace_packages.packages(&options.packages),
+                        &packages,
                     );
                     record.at_map = mutants
                         .iter()
@@ -633,6 +629,7 @@ pub(crate) fn scope_mutants(
                 );
             }
             record.full_input = Some(input);
+            record.verdict_holds = false;
             mutants
         }
         Selection::Scoped(reasons) => mutants
@@ -861,9 +858,9 @@ struct Trees {
 }
 
 impl Trees {
-    /// Parse the workspace packages that hold a file the map names, and every workspace
-    /// package they depend on: at the head from the tree under `root`, and at the base
-    /// with the diff reversed.
+    /// Parse every workspace member's crates: at the head from the tree under `root`, and
+    /// at the base with the diff reversed. A change in a member no other member depends on
+    /// then sits in its own package.
     ///
     /// The outer error is a source that can't be read. The inner one is an input that
     /// runs every mutant: a file `syn` can't parse, or one whose base the diff can't
@@ -874,26 +871,7 @@ impl Trees {
         changes: &Changes,
         root: &Utf8Path,
     ) -> anyhow::Result<Result<Trees, FullInput>> {
-        // A map with no files still names its functions' and mutants' files.
-        let named = map
-            .files
-            .keys()
-            .chain(map.mutants.iter().map(|mutant| &mutant.file))
-            .chain(
-                map.selections
-                    .iter()
-                    .flat_map(|selection| &selection.functions)
-                    .flat_map(|function| &function.extents)
-                    .map(|extent| &extent.file),
-            )
-            .map(Utf8Path::new)
-            .collect::<BTreeSet<_>>();
-        let holding = workspace
-            .dirs
-            .iter()
-            .filter(|(_, dir)| named.iter().any(|file| file.starts_with(dir.as_path())))
-            .map(|(name, _)| name.as_str());
-        let parsed = workspace.dirs_of(&workspace.with_dependencies(holding));
+        let parsed = workspace.dirs.values().cloned().collect::<BTreeSet<_>>();
         let crates = workspace
             .crates
             .iter()
@@ -951,6 +929,7 @@ impl Trees {
 }
 
 /// The sysroot `rustc` reports, whose `rust-src` holds the standard library's source.
+#[allow(dead_code, reason = "coverage-scope bridge: Task 27 deletes it")]
 fn sysroot() -> Option<Utf8PathBuf> {
     let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_owned());
     let output = std::process::Command::new(rustc)
@@ -976,6 +955,7 @@ pub(crate) struct Probed {
 /// `docs/work/coverage-scope/design.md`, Measured 16: an item-position invocation's
 /// functions have their regions in the definition, none at the invocation. Run that probe
 /// again before changing this.
+#[allow(dead_code, reason = "coverage-scope bridge: Task 27 deletes it")]
 pub(crate) const PROBED: Probed = Probed {
     macro_at_invocation: false,
     macro_at_definition: true,
@@ -983,10 +963,6 @@ pub(crate) const PROBED: Probed = Probed {
 
 /// A package directory from the tree root as a reason names it, with `.` for the root
 /// package's empty directory.
-#[allow(
-    dead_code,
-    reason = "coverage-scope bridge: Task 26's selection stores it in its reasons"
-)]
 fn display_dir(dir: &Utf8Path) -> String {
     if dir.as_str().is_empty() {
         ".".to_owned()
@@ -995,12 +971,9 @@ fn display_dir(dir: &Utf8Path) -> String {
     }
 }
 
+#[cfg(test)]
 impl Cause {
-    /// The `kind` it serializes as.
-    #[allow(
-        dead_code,
-        reason = "coverage-scope bridge: Task 26's selection reads it"
-    )]
+    /// The `kind` it serializes as, as the selection tests compare it.
     pub(crate) fn kind(&self) -> &'static str {
         match self {
             Cause::OutsideBody { .. } => "outside_body",
@@ -1046,7 +1019,7 @@ impl Reason {
                 source,
                 cause,
             } => format!("target {package} {source} {}", cause.kind()),
-            Reason::Test { test, item, .. } => format!("test {test} {item}"),
+            Reason::Test { test, item } => format!("test {test} {item}"),
             Reason::Displaced {
                 shape,
                 target,

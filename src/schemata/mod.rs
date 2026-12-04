@@ -702,11 +702,11 @@ fn fallback_time_by_reason(
 }
 
 /// The concurrent verdict a scoped run takes from its map, with the workers it was
-/// measured at. A change that touches a test takes none: the map's run never ran that
-/// test alongside its copies.
+/// measured at. A change other than a body edit of production code takes none: it may
+/// change what the tests share, and the map's run never ran that alongside its copies.
 fn map_verdict(scope: Option<&ScopeRecord>) -> Option<(bool, usize)> {
     scope
-        .filter(|scope| !scope.tests_changed)
+        .filter(|scope| scope.verdict_holds)
         .and_then(|scope| scope.base.as_ref())
         .and_then(|map| {
             map.concurrent_baseline_passed
@@ -2517,11 +2517,11 @@ mod test {
     }
 
     #[test]
-    fn a_scoped_run_takes_the_map_s_concurrent_verdict_only_when_no_test_changed() {
+    fn a_scoped_run_takes_the_map_s_concurrent_verdict_only_when_the_verdict_holds() {
         let mut map = CoverageMap::empty();
         map.concurrent_baseline_passed = Some(true);
         map.test_jobs = 4;
-        let record = |tests_changed: bool| ScopeRecord {
+        let record = |verdict_holds: bool| ScopeRecord {
             map: "coverage.json".into(),
             full_input: None,
             reasons: HashMap::new(),
@@ -2529,11 +2529,11 @@ mod test {
             base: Some(map.clone()),
             at_map: HashMap::new(),
             marked_tests: BTreeSet::new(),
-            tests_changed,
+            verdict_holds,
         };
-        assert_eq!(map_verdict(Some(&record(false))), Some((true, 4)));
-        // A test the map's run never ran may interfere with its own copies.
-        assert_eq!(map_verdict(Some(&record(true))), None);
+        assert_eq!(map_verdict(Some(&record(true))), Some((true, 4)));
+        // A change outside a production function's body may make the tests interfere.
+        assert_eq!(map_verdict(Some(&record(false))), None);
         assert_eq!(map_verdict(None), None);
     }
 
@@ -2549,7 +2549,7 @@ mod test {
             base: None,
             at_map: HashMap::new(),
             marked_tests: BTreeSet::new(),
-            tests_changed: true,
+            verdict_holds: false,
         };
         let mut report = Report {
             scope: Some(record.report()),

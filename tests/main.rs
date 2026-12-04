@@ -5222,53 +5222,40 @@ fn coverage_scope_run(tree: &Path, diff: &Path, map: &Path) -> assert_cmd::Comma
 }
 
 #[test]
-fn coverage_scope_list_selects_a_mutant_whose_killer_ran_it_where_coverage_could_not_see_in_schemata_env_cleared_tree()
+fn coverage_scope_map_links_a_killer_that_ran_where_coverage_could_not_see_to_its_function_in_schemata_env_cleared_tree()
  {
     if !llvm_tools_available(
-        "coverage_scope_list_selects_a_mutant_whose_killer_ran_it_where_coverage_could_not_see_in_schemata_env_cleared_tree",
+        "coverage_scope_map_links_a_killer_that_ran_where_coverage_could_not_see_to_its_function_in_schemata_env_cleared_tree",
     ) {
         return;
     }
     let tmp = copy_of_testdata("schemata_env_cleared");
-    let map = coverage_scope_base_map(tmp.path(), &[]);
+    let map = coverage_scope_json(&coverage_scope_base_map(tmp.path(), &[]));
     // `greeting` runs only in a child whose environment the test clears, so no profile
-    // shows a test executing it. Its mutants' plans hold the test that killed them.
-    let diff = coverage_scope_diff(
-        tmp.path(),
-        &[coverage_scope_edit(
-            tmp.path(),
-            "src/main.rs",
-            &[(
-                "fn greeting(name: &str) -> String {",
-                "fn greeting(name: &str) -> String { // a note",
-            )],
-        )],
-    );
-    let output = coverage_scope_run(tmp.path(), &diff, &map)
-        .args(["--list", "--json"])
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let listed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    let greeting = listed
+    // shows the CLI test executing it. Its kill joins the test to `greeting`'s record, so
+    // a body edit of `greeting` marks the test.
+    let linked = map["selections"]
         .as_array()
         .unwrap()
         .iter()
-        .filter(|m| m["name"].as_str().unwrap().contains("replace greeting"))
-        .collect::<Vec<_>>();
-    assert_eq!(greeting.len(), 2, "{listed:#}");
-    for mutant in greeting {
-        let reason = &mutant["selection_reason"];
-        assert_eq!(reason["kind"], "test", "{mutant:#}");
-        assert_eq!(
-            reason["test"], "cli::greets_with_cleared_environment",
-            "{mutant:#}"
-        );
-    }
+        .enumerate()
+        .flat_map(|(index, selection)| {
+            let names = coverage_scope_test_names(&map, index);
+            selection["functions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|f| f["path"] == "src/main.rs: greeting")
+                .flat_map(|f| coverage_scope_named(&f["tests"], &names))
+                .collect_vec()
+        })
+        .collect_vec();
+    assert!(
+        linked
+            .iter()
+            .any(|name| name.contains("greets_with_cleared_environment")),
+        "{map:#}"
+    );
 }
 
 #[test]
@@ -5326,10 +5313,10 @@ fn base_coverage_refuses_test_selection_all() {
 }
 
 #[test]
-fn coverage_scope_list_runs_every_mutant_on_a_proc_macro_change_in_schemata_compile_time_dependency_tree()
+fn coverage_scope_list_runs_a_proc_macro_s_package_and_its_dependents_in_schemata_compile_time_dependency_tree()
  {
     if !llvm_tools_available(
-        "coverage_scope_list_runs_every_mutant_on_a_proc_macro_change_in_schemata_compile_time_dependency_tree",
+        "coverage_scope_list_runs_a_proc_macro_s_package_and_its_dependents_in_schemata_compile_time_dependency_tree",
     ) {
         return;
     }
@@ -5357,14 +5344,25 @@ fn coverage_scope_list_runs_every_mutant_on_a_proc_macro_change_in_schemata_comp
     let listed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     let listed = listed.as_array().unwrap();
     assert_ne!(*listed, [] as [serde_json::Value; 0]);
-    for mutant in listed {
+    // The proc-macro's body runs when its dependents build, so its package and every
+    // package that depends on it run.
+    let packaged = listed
+        .iter()
+        .filter(|m| m["selection_reason"]["kind"] == "package")
+        .collect_vec();
+    assert_ne!(packaged, [] as [&serde_json::Value; 0], "{listed:#?}");
+    for mutant in packaged {
         let reason = &mutant["selection_reason"];
-        assert_eq!(reason["kind"], "full", "{mutant:#}");
-        assert_eq!(
-            reason["input"]["kind"], "compile_time_package",
-            "{mutant:#}"
-        );
+        assert_eq!(reason["package"], "macros", "{mutant:#}");
+        assert_eq!(reason["cause"]["kind"], "compile_time", "{mutant:#}");
     }
+    assert!(
+        listed
+            .iter()
+            .all(|m| ["package", "in_diff"]
+                .contains(&m["selection_reason"]["kind"].as_str().unwrap())),
+        "{listed:#?}"
+    );
 }
 
 #[test]
@@ -5511,7 +5509,6 @@ fn coverage_scope_run_records_why_a_mutant_run_the_classic_way_was_selected_in_c
         let reason = &mutant["selection_reason"];
         assert_eq!(reason["kind"], "test", "{mutant:#}");
         assert_eq!(reason["item"], "app/src/lib.rs: under_limit", "{mutant:#}");
-        assert_eq!(reason["because"], "changed", "{mutant:#}");
         assert!(
             reason["test"]
                 .as_str()
