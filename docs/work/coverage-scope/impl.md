@@ -378,3 +378,95 @@ the target rule, the package rule, and full (design, Approach, Decision, 2026-12
 `use` and doc rules, the name search and item identity by text are deleted from the design and the
 plan. None of them was built. The plan's Tasks 24 to 27 build the reduced rule in four dispatches.
 Design Measured 26 holds the new tests' REDs at `557b6e2`. No code changed.
+
+## Task 24: the tree partition and the new types
+
+Batch L, on 2026-12-04. Kane's answers to Open questions 13, 15 and 16 went into the design first,
+in `31a37fe`.
+
+| Change | Commit |
+|---|---|
+| `Place`, `Tree::place`, `macro_names`, `roots_of` and `includers`. `CrateRoot::test_only`. `FnItem`'s `body`, `const_fn`, `support` and `opaque`. `src/scope/rules.rs` with `Mark` and `Resolution`. `Cause`, the `package` and `target` reasons, and the `unreached_file` and `base_differs` inputs | `4a8ab9e` |
+
+Every item that nothing calls yet carries the bridge allow, which names Task 25 or Task 26.
+`git grep -n "coverage-scope bridge"` lists them.
+
+### Tests
+
+| Test | RED | GREEN |
+|---|---|---|
+| `scope::tree::test::each_line_sits_in_one_place`, the plan's | 7 errors: E0433 for `Place`, E0599 for `place` and `macro_names`. With the stubs: `left: "unreached"`, `right: "outside"`, `src/lib.rs:3`, as predicted | passes |
+| `scope::tree::test::an_item_of_any_kind_under_cfg_test_is_test_only` | passed at once, because the code was there. With `ImplItem::Const`'s arm deleted by hand: `src/lib.rs:29 is Some(OutsideBody)` | passes, arm restored by an edit |
+| `scope::tree::test::a_file_takes_test_code_support_and_roots_from_every_way_a_root_reaches_it` | passed at once. With `Reach::under` dropping the parent's `support`: `"d": false`. Dropping the parent's `test`: `src/helpers/sub.rs:2`. With `named != file` in `includers`: `left: ["p", "other"]` | passes, each line restored by an edit |
+| `scope::test::only_a_test_bench_or_example_root_is_test_only` | passed at once. With `TargetKind::Example` taken out of `is_test_only`: `"examples/e.rs": false` | passes, restored by an edit |
+
+The last three are not in the plan. The targeted mutation run found misses on contracts this task
+owns, and no test of Tasks 25 or 26 reaches them: the partition by item kind, a file's test code
+and test support through a `mod` or an `include!` in another file, both roots of a file two roots
+reach, the three include macros, and the target kinds. `scope::tree::test::` runs 7 tests, not
+the plan's 5.
+
+### Departures
+
+| The plan says | The code does | Why |
+|---|---|---|
+| `roots_of` returns "the roots the reach walk already records" | the walk records every way a root reaches a file (`Reached`: the root, a `#[cfg(test)]` module on the way, a support `cfg` on the way). When a new way reaches a file already indexed, the walk follows the file's `mod` and `include!` items again that way | the walk recorded only the first root. A test-only line belongs to every root that reaches its file, and a file below a shared file kept only the first root |
+| a file is test-only when a `mod` under `is_cfg_test` declares it, or when every root that reaches it has `test_only` | a file is test-only when every way a root reaches it goes through a `#[cfg(test)]` module or starts at a `test_only` root | the plan's rule calls a file test-only when a test reaches it through `#[cfg(test)]` and a library reaches it through a plain `mod`. The library compiles it into production code |
+| `support` comes from a `cfg` on the function or on an item or module around it | a `mod` or `include!` under such a `cfg` carries `support` into the file it reaches, and into every file below it. A file is support when any way reaches it so, or when it is test-only | the module around a function can be a file module, declared in another file. Without this, the functions of a support file read as production to the verdict (adversarial MEDIUM 2) |
+| `place` reads `body` and `opaque` | as planned. `body` is built as the lines strictly between the braces and kept only if that range is not empty | the plan's guard `close > open + 1` gave three mutants that change nothing `place` reads. An empty range already says the same |
+
+**Changes to older code that keep the outcome.** Each has a one-line reason. The whole suite
+passed after them, with the old resolver's tests among the 772.
+
+| Change | Reason |
+|---|---|
+| The predicate in `Indexer::function`'s `test` flag moved to `is_test_attribute`, which `Indexer::attributed` reads too | a move. No serialized name or output changes |
+| `crate_of` and `files_under` read the first reach through `IndexedFile::krate()`, where they read a `krate` field | the first reach is the one that indexed the file, which is what the field held |
+| The indexer records each child file with no root and only its own `#[cfg(test)]`. The walk adds the parent's root and `test` in `Reach::under` | the first reach gives the child the same root and the same flag as before. `Reach::under`'s `delete field krate` mutant then fails every test that reaches a file module, where before it was equivalent |
+| `IndexedFile::krates` collects into a `BTreeSet`. `includers` takes a set difference | new code. The hand-written dedupe and its `!` gave three mutants that only the order of a `Vec` told apart |
+
+### Targeted mutation run
+
+The regex names every function Task 24 wrote or changed in `src/scope/tree.rs`, and
+`is_test_only`, `Cause::kind`, `Reason::kind` and `FullInput::kind` in `src/scope/mod.rs`. It ran
+with CI's flags and the unit tests only, with cargo-mutants `27.1.0+omnith.3`:
+
+```
+cargo mutants -vV --re "$RE" --timeout=500 --build-timeout=500 \
+  --exclude=windows.rs --exclude=console.rs -o <dir> -- --bin cargo-mutants
+```
+
+| Run | Mutants | Caught | Missed | Unviable | Timeouts |
+|---|---|---|---|---|---|
+| First, on the plan's code | 184 | 75 | 94 | 15 | 0 |
+| After the three root-removing changes and the three tests | 178 | 151 | 12 | 15 | 0 |
+| After two rows in the file test's fixture | 178 | 153 | 10 | 15 | 0 |
+
+**The 10 misses left:**
+
+| Mutant | Why it stays |
+|---|---|
+| `Cause::kind` → `""` and `"xyzzy"` | new, and nothing outside test code calls it yet. `Reason::rendered` reads it, and Task 26's selection tests compare that. Run again after Task 26 |
+| `Reason::kind` → `""` and `"xyzzy"` | older (`a422396`). Only `by_reason`, the `scope` count in `schemata.json`, reads it, and only integration tests read that count. This task added two arms |
+| `Indexer::function`: `\|\|` → `&&` three times, and `self.test_depth > 0` → `<` | older (`9a9744a`). They build `ItemKind::Function`'s `test` flag, which only the old resolver reads. Task 27 deletes both. This task named the predicate on the right of the last `\|\|` and changed no operator |
+| `visit_item_mod`: `self.mod_dirs.len() == 1` → `!=` | older (`e27612c`): a `#[path]` inside an inline module |
+| `visit_item_macro`: the guard `is_ident("macro_rules")` → `true` | older (`65040bd`). The mutant makes an item-position invocation that has an ident, such as `foo! bar {}`, read as a definition. Its name then joins `macro_names`, and a line that invokes it takes the package rule. That only widens a selection |
+
+### Gates
+
+At the tree of `4a8ab9e`, on 2026-12-04, with 21 GiB free.
+
+| Gate | Result |
+|---|---|
+| Step 1, the whole suite at `31a37fe`, before any code | 768 passed, 3 skipped (`#[ignore]`d), 0 failed. `SKIPPED` 0 |
+| `cargo fmt --all --check` | clean |
+| `cargo clippy --all-targets --all-features -- -D warnings`, rustc 1.100.1 | clean |
+| `cargo +1.88 check --all-targets`, and with `--all-features` | clean |
+| `cargo nextest run --all-features --test-threads 2` | 772 passed, 3 skipped (`#[ignore]`d), 0 failed. `SKIPPED` 0, with `llvm-tools` installed. 772 is 768 and the 4 tests of this task |
+
+**One run failed on load, and is not this task's.** The first whole run on the changed tree
+stopped at its first failure:
+`schemata_outcomes_match_classic_in_schemata_tree_with_dropped_mutants_recorded_unviable`. Its
+classic run timed out on `evens` where the schemata run caught it. That test passes no
+`--base-coverage`, so it runs none of this task's code. Alone it passed in 78 s. The load average
+was 12 a few minutes before. The rerun with `--no-fail-fast` passed 769 of 769, before the fold.
