@@ -48,11 +48,10 @@ const DOCTESTS: &str = "rustdoc";
 /// mutant of the map runs every mutant: an ordinal or a name alone would bind an equal
 /// mutant's plan.
 ///
-/// A body mark becomes the map's records of its function: by path, or by extents that
-/// overlap its lines at the base, which are its lines at the map. None turns it into a
-/// package mark. Their tests select every mutant whose plan holds one. A body mark that
-/// reaches no test runs every mutant when its selection's coverage is incomplete, because
-/// a test coverage could not see may have executed it.
+/// A body mark becomes the map's records of its function, found by its path. None turns
+/// it into a package mark. Their tests select every mutant whose plan holds one. A body
+/// mark that reaches no test runs every mutant when its selection's coverage is
+/// incomplete, because a test coverage could not see may have executed it.
 #[cfg(test)]
 pub(crate) fn select(
     candidates: &[Candidate],
@@ -215,7 +214,7 @@ impl<'a> Selector<'a> {
                     ..
                 } => {
                     let item = format!("{file}: {path}");
-                    let functions = self.map_functions(file, path, lines);
+                    let functions = self.map_functions(file, path);
                     if functions.is_empty() {
                         for root in self.base.roots_of(file) {
                             reached
@@ -288,37 +287,16 @@ impl<'a> Selector<'a> {
         Ok(reached)
     }
 
-    /// The map's records of the function at `path` of `file`, with their selections'
-    /// indexes: by path, else by extents that overlap its base `lines`, which are its
-    /// lines at the map.
-    fn map_functions(
-        &self,
-        file: &Utf8Path,
-        path: &str,
-        lines: &RangeInclusive<usize>,
-    ) -> Vec<(usize, &'a MapFunction)> {
-        let functions = || {
-            self.map
-                .selections
-                .iter()
-                .enumerate()
-                .flat_map(|(index, selection)| selection.functions.iter().map(move |f| (index, f)))
-        };
+    /// The map's records of the function at `path` of `file`, by path, with their
+    /// selections' indexes.
+    fn map_functions(&self, file: &Utf8Path, path: &str) -> Vec<(usize, &'a MapFunction)> {
         let wanted = format!("{file}: {path}");
-        let by_path = functions()
+        self.map
+            .selections
+            .iter()
+            .enumerate()
+            .flat_map(|(index, selection)| selection.functions.iter().map(move |f| (index, f)))
             .filter(|(_, function)| function.path.as_deref() == Some(wanted.as_str()))
-            .collect::<Vec<_>>();
-        if !by_path.is_empty() {
-            return by_path;
-        }
-        functions()
-            .filter(|(_, function)| {
-                function.extents.iter().any(|extent| {
-                    extent.file == file.as_str()
-                        && extent.span.start.line <= *lines.end()
-                        && extent.span.end.line >= *lines.start()
-                })
-            })
             .collect()
     }
 

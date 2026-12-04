@@ -9,29 +9,13 @@
 //!
 //! See `docs/work/coverage-scope/design.md`.
 
-#[allow(dead_code, reason = "coverage-scope bridge: Task 27 deletes it")]
-pub(crate) mod callers;
 pub(crate) mod diff;
-#[allow(dead_code, reason = "coverage-scope bridge: Task 27 deletes it")]
-pub(crate) mod displace;
-#[allow(dead_code, reason = "coverage-scope bridge: Task 27 deletes it")]
-pub(crate) mod foreign;
-#[allow(dead_code, reason = "coverage-scope bridge: Task 27 deletes it")]
-pub(crate) mod lines;
 pub(crate) mod literals;
-#[allow(dead_code, reason = "coverage-scope bridge: Task 27 deletes it")]
-pub(crate) mod paths;
-#[allow(dead_code, reason = "coverage-scope bridge: Task 27 deletes it")]
-pub(crate) mod resolve;
 mod rules;
 pub(crate) mod select;
 #[cfg(test)]
 mod test_util;
 pub(crate) mod tree;
-#[allow(dead_code, reason = "coverage-scope bridge: Task 27 deletes it")]
-pub(crate) mod typename;
-
-pub(crate) use foreign::ForeignNames;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
@@ -44,8 +28,6 @@ use serde::Serialize;
 use tracing::{debug, trace, warn};
 
 use self::diff::Changes;
-use self::foreign::MethodCallers;
-use self::literals::normalize;
 use self::rules::Resolution;
 use self::select::{Candidate, Selection, select_located};
 use self::tree::{CrateRoot, Tree};
@@ -64,9 +46,6 @@ use crate::workspace::{Workspace, compile_time_packages, rust_sources};
 pub(crate) enum Reason {
     /// It is on a line the diff changed.
     InDiff,
-    /// It is on a line that differs between the map's tree and the base.
-    #[allow(dead_code, reason = "coverage-scope bridge: Task 27 deletes it")]
-    ChangedSinceMap,
     /// The diff changed production code of `package` in a way the body rule does not
     /// hold, for `cause`. The mutant is in that package or one that depends on it, or a
     /// test of those packages executed it at the map. `package` is the directory from the
@@ -82,18 +61,8 @@ pub(crate) enum Reason {
     },
     /// A test in its plan executed `item`, a function whose body the diff changed.
     Test { test: String, item: String },
-    /// A new item takes over `target`, which `test` executed. `shape` is 1 to 3.
-    #[allow(dead_code, reason = "coverage-scope bridge: Task 27 deletes it")]
-    Displaced {
-        shape: u8,
-        target: String,
-        test: String,
-    },
     /// Its plan is `all`, and the diff marked `item` in its selection.
     Unplanned { item: String },
-    /// Its plan is `none`, and `item` is a new impl or an added derive in its package.
-    #[allow(dead_code, reason = "coverage-scope bridge: Task 27 deletes it")]
-    NewlyViable { item: String },
     /// Its plan is `none`, and the diff marked `item`, which holds it. A change there can
     /// make a mutant no test reached reachable, or one that did not compile viable.
     Unreached { item: String },
@@ -118,8 +87,8 @@ pub(crate) enum Cause {
     /// script, a proc-macro, or a package a build script or a proc-macro depends on. No
     /// test's coverage sees it run.
     CompileTime { file: String, line: usize },
-    /// A line inside the body of a function the map holds no record of, by path or by
-    /// extent, such as one new since the map.
+    /// A line inside the body of a function the map holds no record of by its path, such
+    /// as one new since the map.
     UnknownFunction {
         file: String,
         line: usize,
@@ -135,36 +104,15 @@ pub(crate) enum Cause {
     TestOnly { file: String, line: usize },
 }
 
-/// Which rule marked the item a test executed.
-#[allow(dead_code, reason = "coverage-scope bridge: Task 27 deletes it")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Because {
-    Changed,
-    Names,
-    Module,
-    Literal,
-    Macro,
-    Derived,
-    Calls,
-}
-
 /// Where a change reaches every test through the build, read from `cargo metadata`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Packages {
     /// Proc-macro packages, and the workspace packages that a build script or a
     /// proc-macro depends on, by directory from the tree root.
     pub compile_time: BTreeSet<Utf8PathBuf>,
-    /// The workspace packages the invocation's packages depend on, dev and build
-    /// dependencies included, by directory from the tree root.
-    pub depended_on: BTreeSet<Utf8PathBuf>,
     /// For each workspace package, the workspace packages that depend on it, directly or
     /// not, by directory. A new impl in one can make a mutant in another compile.
     pub dependents: BTreeMap<Utf8PathBuf, BTreeSet<Utf8PathBuf>>,
-    /// The packages outside the workspace that the build reads from a path, by directory
-    /// from the tree root: a path dependency that is not a member, or a `[patch]` path.
-    /// No map instruments them.
-    pub outside: BTreeSet<Utf8PathBuf>,
 }
 
 /// An input the selection rules can't resolve, so every mutant runs. It is recorded as
@@ -177,47 +125,6 @@ pub(crate) enum FullInput {
     /// A file whose base text the diff can't rebuild: a `.rs` patch with no hunks, or a
     /// hunk whose head lines differ from the tree at its stated range.
     BaseText { file: String },
-    /// A changed `cfg` or `cfg_attr` attribute line, which turns items on or off with no
-    /// item changing.
-    CfgChanged { file: String, line: usize },
-    /// A changed line that is not blank and not a comment, which no item holds.
-    UnheldLine { file: String, line: usize },
-    /// A renamed `.rs` file, whose base side the head's path can't resolve.
-    RenamedFile {
-        file: String,
-        base_path: Utf8PathBuf,
-    },
-    /// A new `impl Drop` for a type the base has, which changes what every value of the
-    /// type does when it goes out of scope, wherever that is.
-    NewDropImpl {
-        file: String,
-        line: usize,
-        item: String,
-    },
-    /// A changed item-position macro invocation, or one a changed `macro_rules!` reaches,
-    /// whose generated code [`PROBED`] cannot place.
-    ItemMacro { file: String, line: usize },
-    /// A changed exported glob `use`, such as `pub use a::*;`, which binds names no rule
-    /// lists in any module that imports them.
-    GlobReexport { file: String, line: usize },
-    /// A changed line holding `derive(` that no parsed type holds, such as one inside a
-    /// macro invocation, so the type it derives for is unknown.
-    UnattributedDerive { file: String, line: usize },
-    /// A change to a type that carries an attribute macro outside
-    /// [`typename::COMPANIONS`], which can generate types from the type's fields.
-    UnknownGenerator {
-        file: String,
-        line: usize,
-        item: String,
-        generator: String,
-    },
-    /// A change that reaches a `macro_rules!` whose transcriber emits a derived type under
-    /// a name the fork can't read.
-    MacroDerivedType {
-        file: String,
-        line: usize,
-        macro_name: String,
-    },
     /// Another cargo-mutants version, or another map version, wrote the map: `map` is
     /// its cargo-mutants version.
     VersionDiffers { map: String },
@@ -227,35 +134,10 @@ pub(crate) enum FullInput {
     ConfigDiffers,
     /// The map was collected on another operating system or architecture.
     MachineDiffers { map_os: String, map_arch: String },
-    /// A marked function or test whose lines at the base hold `line`, which changed since
-    /// the map. A change since the map may have strengthened it, and the branch may undo
-    /// that.
-    #[allow(dead_code, reason = "coverage-scope bridge: Task 27 deletes it")]
-    LaggedSpan {
-        file: String,
-        line: usize,
-        item: String,
-    },
-    /// A test the marks reach that the base tree does not hold, such as one a macro
-    /// generates.
-    #[allow(dead_code, reason = "coverage-scope bridge: Task 27 deletes it")]
-    TestNotInTree { test: String },
     /// A mark that no test executed, in a selection whose coverage is incomplete.
     UnobservedChange { item: String },
     /// A mutant whose position and description match no mutant of the map.
     MutantNotInMap { mutant: String },
-    /// A changed file inside a package that no string literal names.
-    UnnamedPackageFile { file: String },
-    /// A changed file in a package the invocation depends on, whose code no test of the
-    /// map executed.
-    #[allow(dead_code, reason = "coverage-scope bridge: Task 27 deletes it")]
-    UnmappedPackage { file: String, package: String },
-    /// A changed file in a package whose code runs at compile time: a proc-macro, or a
-    /// dependency of a build script or a proc-macro.
-    #[allow(dead_code, reason = "coverage-scope bridge: Task 27 deletes it")]
-    CompileTimePackage { file: String, package: String },
-    /// A changed file in a build script's target, or one a build script names.
-    BuildScript { file: String },
     /// A changed file that changes how crates build or how their tests run, such as
     /// `Cargo.lock` or `.config/nextest.toml`.
     BuildInput { file: String },
@@ -275,27 +157,12 @@ impl FullInput {
         match self {
             FullInput::Parse { .. } => "parse",
             FullInput::BaseText { .. } => "base_text",
-            FullInput::CfgChanged { .. } => "cfg_changed",
-            FullInput::UnheldLine { .. } => "unheld_line",
-            FullInput::RenamedFile { .. } => "renamed_file",
-            FullInput::NewDropImpl { .. } => "new_drop_impl",
-            FullInput::ItemMacro { .. } => "item_macro",
-            FullInput::GlobReexport { .. } => "glob_reexport",
-            FullInput::UnattributedDerive { .. } => "unattributed_derive",
-            FullInput::UnknownGenerator { .. } => "unknown_generator",
-            FullInput::MacroDerivedType { .. } => "macro_derived_type",
             FullInput::VersionDiffers { .. } => "version_differs",
             FullInput::ArgumentsDiffer { .. } => "arguments_differ",
             FullInput::ConfigDiffers => "config_differs",
             FullInput::MachineDiffers { .. } => "machine_differs",
-            FullInput::LaggedSpan { .. } => "lagged_span",
-            FullInput::TestNotInTree { .. } => "test_not_in_tree",
             FullInput::UnobservedChange { .. } => "unobserved_change",
             FullInput::MutantNotInMap { .. } => "mutant_not_in_map",
-            FullInput::UnnamedPackageFile { .. } => "unnamed_package_file",
-            FullInput::UnmappedPackage { .. } => "unmapped_package",
-            FullInput::CompileTimePackage { .. } => "compile_time_package",
-            FullInput::BuildScript { .. } => "build_script",
             FullInput::BuildInput { .. } => "build_input",
             FullInput::UnreachedFile { .. } => "unreached_file",
             FullInput::BaseDiffers { .. } => "base_differs",
@@ -391,8 +258,6 @@ pub(crate) struct ScopeRecord {
     pub full_input: Option<FullInput>,
     /// Each selected mutant's reason, by its name with its line and column.
     pub reasons: HashMap<String, Reason>,
-    /// Whether method callers were resolved, or `None` when no tree was read.
-    pub method_callers: Option<MethodCallers>,
     /// The map, when its version, arguments, configuration and target match this run's.
     /// The front half of the run reads it.
     pub base: Option<CoverageMap>,
@@ -416,8 +281,6 @@ pub(crate) struct ScopeReport {
     full_input: Option<FullInput>,
     /// The number of selected mutants of each reason's kind.
     selected_by_reason: BTreeMap<&'static str, usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    method_callers: Option<MethodCallers>,
     /// Which front-half steps the map answered, filled in as the run goes.
     pub front_half: FrontHalf,
 }
@@ -484,7 +347,6 @@ impl ScopeRecord {
             mode: self.mode(),
             full_input: self.full_input.clone(),
             selected_by_reason: self.by_reason(),
-            method_callers: self.method_callers.clone(),
             front_half: FrontHalf::default(),
         }
     }
@@ -558,7 +420,6 @@ pub(crate) fn scope_mutants(
         map: map_path.to_owned(),
         full_input: None,
         reasons: HashMap::new(),
-        method_callers: None,
         base: None,
         at_map: HashMap::new(),
         marked_tests: BTreeSet::new(),
@@ -585,7 +446,7 @@ pub(crate) fn scope_mutants(
                 Err(err) => return Err(ScopeError::Read(err)),
                 Ok(Err(input)) => Selection::Full(input),
                 Ok(Ok(trees)) => {
-                    let packages = workspace_packages.packages(&options.packages);
+                    let packages = workspace_packages.packages();
                     let resolution = rules::resolve(&trees.base, &trees.head, &changes, &packages);
                     record.verdict_holds = rules::verdict_holds(&resolution);
                     if let Resolution::Marked(found) = &resolution {
@@ -679,11 +540,6 @@ struct WorkspacePackages {
     crates: Vec<CrateRoot>,
     /// See [`Packages::compile_time`].
     compile_time: BTreeSet<Utf8PathBuf>,
-    /// The directories of the packages outside the workspace, whose method names are
-    /// foreign.
-    foreign_dirs: Vec<Utf8PathBuf>,
-    /// See [`Packages::outside`].
-    outside: BTreeSet<Utf8PathBuf>,
 }
 
 impl WorkspacePackages {
@@ -705,8 +561,6 @@ impl WorkspacePackages {
             depends_on: BTreeMap::new(),
             crates: Vec::new(),
             compile_time: BTreeSet::new(),
-            foreign_dirs: Vec::new(),
-            outside: BTreeSet::new(),
         };
         let compile_time_names = compile_time_packages(metadata);
         for package in &workspace {
@@ -742,43 +596,13 @@ impl WorkspacePackages {
             }
             packages.dirs.insert(name, dir);
         }
-        packages.foreign_dirs = metadata
-            .packages
-            .iter()
-            .filter(|package| !metadata.workspace_members.contains(&package.id))
-            .filter_map(|package| package.manifest_path.parent().map(Utf8Path::to_owned))
-            .collect();
-        // The metadata holds no package outside the workspace, so the paths come from the
-        // members' dependencies and the root manifest. One outside the tree is in no diff.
-        let members = packages.dirs.values().cloned().collect::<BTreeSet<_>>();
-        let in_tree = |path: &str| {
-            normalize(path)
-                .filter(|path| !path.is_empty())
-                .map(Utf8PathBuf::from)
-        };
-        let dependency_paths = workspace
-            .iter()
-            .flat_map(|package| &package.dependencies)
-            .filter_map(|dep| dep.path.as_ref()?.strip_prefix(root).ok())
-            .filter_map(|dir| in_tree(&dir.to_slash_path()));
-        let manifest_paths = std::fs::read_to_string(root.join("Cargo.toml"))
-            .ok()
-            .and_then(|text| text.parse::<toml::Table>().ok())
-            .map(|manifest| overriding_paths(&manifest))
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|path| in_tree(&path));
-        packages.outside = dependency_paths
-            .chain(manifest_paths)
-            .filter(|dir| !members.contains(dir))
-            .collect();
         packages
     }
 
-    /// `names` and every workspace package they depend on, directly or not.
-    fn with_dependencies<'n>(&self, names: impl IntoIterator<Item = &'n str>) -> BTreeSet<String> {
+    /// `name` and every workspace package it depends on, directly or not.
+    fn with_dependencies(&self, name: &str) -> BTreeSet<String> {
         let mut found = BTreeSet::new();
-        let mut queue = names.into_iter().map(str::to_owned).collect::<Vec<_>>();
+        let mut queue = vec![name.to_owned()];
         while let Some(name) = queue.pop() {
             if found.insert(name.clone()) {
                 queue.extend(self.depends_on.get(&name).into_iter().flatten().cloned());
@@ -796,15 +620,11 @@ impl WorkspacePackages {
             .collect()
     }
 
-    /// Where a change reaches every test through the build, for a run on `invoked`.
-    fn packages(&self, invoked: &[String]) -> Packages {
-        let mut depended_on = self.with_dependencies(invoked.iter().map(String::as_str));
-        for name in invoked {
-            depended_on.remove(name);
-        }
+    /// Where a change reaches every test through the build.
+    fn packages(&self) -> Packages {
         let mut dependents: BTreeMap<Utf8PathBuf, BTreeSet<Utf8PathBuf>> = BTreeMap::new();
         for name in self.dirs.keys() {
-            let mut dependencies = self.with_dependencies([name.as_str()]);
+            let mut dependencies = self.with_dependencies(name);
             dependencies.remove(name);
             for dependency in self.dirs_of(&dependencies) {
                 dependents
@@ -815,9 +635,7 @@ impl WorkspacePackages {
         }
         Packages {
             compile_time: self.compile_time.clone(),
-            depended_on: self.dirs_of(&depended_on),
             dependents,
-            outside: self.outside.clone(),
         }
     }
 }
@@ -831,24 +649,6 @@ pub(crate) fn is_test_only(kinds: &[TargetKind]) -> bool {
             TargetKind::Test | TargetKind::Bench | TargetKind::Example
         )
     })
-}
-
-/// The `path` of each entry of a manifest's `[patch.*]` and `[replace]` tables, as
-/// written: relative to the manifest's directory.
-fn overriding_paths(manifest: &toml::Table) -> Vec<String> {
-    let patches = manifest
-        .get("patch")
-        .and_then(toml::Value::as_table)
-        .into_iter()
-        .flat_map(|patch| patch.values());
-    let replace = manifest.get("replace").into_iter();
-    patches
-        .chain(replace)
-        .filter_map(toml::Value::as_table)
-        .flat_map(|entries| entries.values())
-        .filter_map(|entry| entry.get("path")?.as_str())
-        .map(str::to_owned)
-        .collect()
 }
 
 /// The base and head trees of a scoped run.
@@ -928,39 +728,6 @@ impl Trees {
     }
 }
 
-/// The sysroot `rustc` reports, whose `rust-src` holds the standard library's source.
-#[allow(dead_code, reason = "coverage-scope bridge: Task 27 deletes it")]
-fn sysroot() -> Option<Utf8PathBuf> {
-    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_owned());
-    let output = std::process::Command::new(rustc)
-        .args(["--print", "sysroot"])
-        .output()
-        .ok()?;
-    let text = String::from_utf8(output.stdout).ok()?;
-    Some(Utf8PathBuf::from(text.trim()))
-        .filter(|path| output.status.success() && !path.as_str().is_empty())
-}
-
-/// What the compiled probe measured about where coverage lands for code a
-/// `macro_rules!` invocation generates (`docs/work/coverage-scope/design.md`, Measured 16).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Probed {
-    /// A `macro_rules!`-generated function's coverage overlaps its invocation.
-    pub macro_at_invocation: bool,
-    /// It lies inside the `macro_rules!` definition.
-    pub macro_at_definition: bool,
-}
-
-/// Where coverage lands for the code a `macro_rules!` invocation generates, measured in
-/// `docs/work/coverage-scope/design.md`, Measured 16: an item-position invocation's
-/// functions have their regions in the definition, none at the invocation. Run that probe
-/// again before changing this.
-#[allow(dead_code, reason = "coverage-scope bridge: Task 27 deletes it")]
-pub(crate) const PROBED: Probed = Probed {
-    macro_at_invocation: false,
-    macro_at_definition: true,
-};
-
 /// A package directory from the tree root as a reason names it, with `.` for the root
 /// package's empty directory.
 fn display_dir(dir: &Utf8Path) -> String {
@@ -992,13 +759,10 @@ impl Reason {
     pub(crate) fn kind(&self) -> &'static str {
         match self {
             Reason::InDiff => "in_diff",
-            Reason::ChangedSinceMap => "changed_since_map",
             Reason::Package { .. } => "package",
             Reason::Target { .. } => "target",
             Reason::Test { .. } => "test",
-            Reason::Displaced { .. } => "displaced",
             Reason::Unplanned { .. } => "unplanned",
-            Reason::NewlyViable { .. } => "newly_viable",
             Reason::Unreached { .. } => "unreached",
             Reason::Full { .. } => "full",
         }
@@ -1012,7 +776,6 @@ impl Reason {
     pub(crate) fn rendered(&self) -> String {
         match self {
             Reason::InDiff => "in_diff".to_owned(),
-            Reason::ChangedSinceMap => "changed_since_map".to_owned(),
             Reason::Package { package, cause } => format!("package {package} {}", cause.kind()),
             Reason::Target {
                 package,
@@ -1020,13 +783,7 @@ impl Reason {
                 cause,
             } => format!("target {package} {source} {}", cause.kind()),
             Reason::Test { test, item } => format!("test {test} {item}"),
-            Reason::Displaced {
-                shape,
-                target,
-                test,
-            } => format!("displaced {shape} {target} {test}"),
             Reason::Unplanned { item } => format!("unplanned {item}"),
-            Reason::NewlyViable { item } => format!("newly_viable {item}"),
             Reason::Unreached { item } => format!("unreached {item}"),
             Reason::Full { input } => format!("full {}", input.kind()),
         }
@@ -1083,7 +840,7 @@ mod test {
     }
 
     #[test]
-    fn a_path_dependency_or_patch_outside_the_workspace_is_an_outside_package() {
+    fn every_member_that_depends_on_a_package_directly_or_not_is_its_dependent() {
         let tmp = tempfile::tempdir().unwrap();
         let root = Utf8Path::from_path(tmp.path()).unwrap();
         let write = |path: &str, text: &str| {
@@ -1091,45 +848,103 @@ mod test {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
         };
-        let package = |name: &str| {
-            format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2021\"\n")
-        };
         write(
             "Cargo.toml",
-            &format!(
-                "{}\n[dependencies]\ninner = {{ path = \"vendor/inner\" }}\nmember = {{ path = \"member\" }}\n\n[patch.crates-io]\npatched = {{ path = \"vendor/patched\" }}\n\n[workspace]\nmembers = [\"member\"]\nexclude = [\"vendor\"]\n",
-                package("p")
-            ),
+            "[workspace]\nmembers = [\"top\", \"mid\", \"leaf\", \"alone\"]\n",
         );
-        for dir in ["", "member/", "vendor/inner/", "vendor/patched/"] {
-            write(&format!("{dir}src/lib.rs"), "");
-        }
-        for (dir, name) in [
-            ("member", "member"),
-            ("vendor/inner", "inner"),
-            ("vendor/patched", "patched"),
+        for (name, dependency) in [
+            ("top", Some("mid")),
+            ("mid", Some("leaf")),
+            ("leaf", None),
+            ("alone", None),
         ] {
-            write(&format!("{dir}/Cargo.toml"), &package(name));
+            let dependencies = dependency.map_or(String::new(), |dep| {
+                format!("\n[dependencies]\n{dep} = {{ path = \"../{dep}\" }}\n")
+            });
+            write(
+                &format!("{name}/Cargo.toml"),
+                &format!(
+                    "[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2021\"\n{dependencies}"
+                ),
+            );
+            write(&format!("{name}/src/lib.rs"), "");
         }
         let workspace = Workspace::open(root).unwrap();
-        let read = WorkspacePackages::read(workspace.metadata());
-        // A member's method names are the workspace's own, so no member is foreign.
-        let workspace_root = &workspace.metadata().workspace_root;
-        for member in [workspace_root.clone(), workspace_root.join("member")] {
-            assert!(!read.foreign_dirs.contains(&member), "{member}");
+        let packages = WorkspacePackages::read(workspace.metadata()).packages();
+        let dirs = |names: &[&str]| names.iter().map(Utf8PathBuf::from).collect::<BTreeSet<_>>();
+        assert_eq!(
+            packages.dependents.get(Utf8Path::new("leaf")),
+            Some(&dirs(&["mid", "top"]))
+        );
+        assert_eq!(
+            packages.dependents.get(Utf8Path::new("mid")),
+            Some(&dirs(&["top"]))
+        );
+        assert_eq!(packages.dependents.get(Utf8Path::new("alone")), None);
+    }
+
+    /// `schemata.json`'s `scope.selected_by_reason` counts the selected mutants under the
+    /// `kind` each reason serializes as.
+    #[test]
+    fn the_report_counts_selected_mutants_by_the_kind_each_reason_serializes_as() {
+        let cause = Cause::OutsideBody {
+            file: "src/lib.rs".to_owned(),
+            line: 1,
+        };
+        let reasons = [
+            Reason::InDiff,
+            Reason::InDiff,
+            Reason::Package {
+                package: ".".to_owned(),
+                cause: cause.clone(),
+            },
+            Reason::Target {
+                package: ".".to_owned(),
+                source: "tests/it.rs".to_owned(),
+                cause,
+            },
+            Reason::Test {
+                test: "t".to_owned(),
+                item: "src/lib.rs: f".to_owned(),
+            },
+            Reason::Unplanned {
+                item: "src/lib.rs: f".to_owned(),
+            },
+            Reason::Unreached {
+                item: "src/lib.rs: f".to_owned(),
+            },
+            Reason::Full {
+                input: FullInput::ConfigDiffers,
+            },
+        ];
+        let record = ScopeRecord {
+            map: "map.json".into(),
+            full_input: None,
+            reasons: reasons
+                .iter()
+                .enumerate()
+                .map(|(index, reason)| (format!("m{index}"), reason.clone()))
+                .collect(),
+            base: None,
+            at_map: HashMap::new(),
+            marked_tests: BTreeSet::new(),
+            verdict_holds: false,
+        };
+        let mut expected = serde_json::Map::new();
+        for reason in &reasons {
+            let kind = serde_json::to_value(reason).unwrap()["kind"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let count = expected.get(&kind).and_then(serde_json::Value::as_u64);
+            expected.insert(kind, (count.unwrap_or(0) + 1).into());
         }
-        let packages = read.packages(&["p".to_owned()]);
+        let report = serde_json::to_value(record.report()).unwrap();
         assert_eq!(
-            packages.outside,
-            BTreeSet::from([
-                Utf8PathBuf::from("vendor/inner"),
-                Utf8PathBuf::from("vendor/patched"),
-            ])
+            report["selected_by_reason"],
+            serde_json::Value::Object(expected)
         );
-        assert_eq!(
-            packages.depended_on,
-            BTreeSet::from([Utf8PathBuf::from("member")])
-        );
+        assert_eq!(report["selected_by_reason"]["in_diff"], 2);
     }
 
     #[test]

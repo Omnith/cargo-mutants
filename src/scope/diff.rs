@@ -115,41 +115,6 @@ impl Changes {
         (head_line + base).checked_sub(head)
     }
 
-    /// The base lines the diff deleted in the run of changed lines that inserted
-    /// `head_line`: what the line replaced. Empty for a line the diff did not insert.
-    pub(crate) fn replaced(&self, path: &Utf8Path, head_line: usize) -> Vec<usize> {
-        let Some(hunks) = self.patch(path).map(|p| &p.hunks) else {
-            return Vec::new();
-        };
-        for hunk in hunks {
-            let (mut base, mut head) = (hunk.base_first() + 1, hunk.head_first() + 1);
-            let mut deleted = Vec::new();
-            let mut inserted_it = false;
-            for line in &hunk.lines {
-                match line {
-                    HunkLine::Context(_) if inserted_it => return deleted,
-                    HunkLine::Context(_) => {
-                        deleted.clear();
-                        base += 1;
-                        head += 1;
-                    }
-                    HunkLine::Insert(_) => {
-                        inserted_it |= head == head_line;
-                        head += 1;
-                    }
-                    HunkLine::Delete(_) => {
-                        deleted.push(base);
-                        base += 1;
-                    }
-                }
-            }
-            if inserted_it {
-                return deleted;
-            }
-        }
-        Vec::new()
-    }
-
     /// The text of `path` at the base: its head text with each hunk's head lines replaced
     /// by its base lines, at the hunk's stated head range.
     ///
@@ -445,42 +410,6 @@ mod test {
                 ("data/logo.png", true, 0),
                 ("src/lib.rs", false, 1),
             ]
-        );
-    }
-
-    #[test]
-    fn an_inserted_line_replaced_the_base_lines_its_run_of_changes_deleted() {
-        let diff = indoc! {"
-            --- a/src/lib.rs
-            +++ b/src/lib.rs
-            @@ -1,6 +1,7 @@
-             fn a() {}
-            -fn b() {}
-            -fn c() {}
-            +fn b2() {}
-            +fn c2() {}
-             fn d() {}
-            -fn e() {}
-            +fn e2() {}
-            +fn e3() {}
-             fn f() {}
-        "};
-        let changes = Changes::parse(diff).unwrap();
-        let replaced = |line| changes.replaced(Utf8Path::new("src/lib.rs"), line);
-        for (head_line, base_lines) in [
-            (1, &[][..]),
-            (2, &[2, 3]),
-            (3, &[2, 3]),
-            (4, &[]),
-            (5, &[5]),
-            (6, &[5]),
-            (7, &[]),
-        ] {
-            assert_eq!(replaced(head_line), base_lines, "head line {head_line}");
-        }
-        assert_eq!(
-            changes.replaced(Utf8Path::new("src/other.rs"), 2),
-            [] as [usize; 0]
         );
     }
 

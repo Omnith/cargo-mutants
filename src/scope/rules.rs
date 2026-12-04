@@ -291,7 +291,7 @@ impl Rules<'_> {
     fn base_function(&self, file: &Utf8Path, function: &FnItem) -> Option<&FnItem> {
         let brace = function.body.as_ref()?.start() - 1;
         let base_brace = self.changes.base_line(file, brace)?;
-        self.base.functions_in(file, "").find(|base| {
+        self.base.functions_in(file).find(|base| {
             base.path == function.path
                 && base.body.as_ref().map(|body| *body.start()) == Some(base_brace + 1)
         })
