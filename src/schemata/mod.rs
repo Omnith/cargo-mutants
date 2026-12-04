@@ -2313,6 +2313,7 @@ fn unmutated_tree(workspace: &Workspace, build_dir: &Utf8Path) -> Result<Tree> {
                 package_dir: Utf8PathBuf::from(relative_dir.to_slash_path()),
                 build_script: target.kind.contains(&TargetKind::CustomBuild),
                 proc_macro: target.kind.contains(&TargetKind::ProcMacro),
+                test_only: crate::scope::is_test_only(&target.kind),
             });
         }
     }

@@ -16,6 +16,7 @@ pub(crate) mod lines;
 pub(crate) mod literals;
 pub(crate) mod paths;
 pub(crate) mod resolve;
+mod rules;
 pub(crate) mod select;
 #[cfg(test)]
 mod test_util;
@@ -57,6 +58,27 @@ pub(crate) enum Reason {
     InDiff,
     /// It is on a line that differs between the map's tree and the base.
     ChangedSinceMap,
+    /// The diff changed production code of `package` in a way the body rule does not
+    /// hold, for `cause`. The mutant is in that package or one that depends on it, or a
+    /// test of those packages executed it at the map. `package` is the directory from the
+    /// tree root, `.` for the root.
+    #[allow(
+        dead_code,
+        reason = "coverage-scope bridge: Task 26's selection builds it"
+    )]
+    Package { package: String, cause: Cause },
+    /// The diff changed test-only code of the test target whose crate root is `source` in
+    /// `package`, for `cause`. A test of that target executed the mutant at the map, or
+    /// the mutant is a `none`-plan mutant of that crate.
+    #[allow(
+        dead_code,
+        reason = "coverage-scope bridge: Task 26's selection builds it"
+    )]
+    Target {
+        package: String,
+        source: String,
+        cause: Cause,
+    },
     /// A test in its plan executed `item`, which the diff marked.
     Test {
         test: String,
@@ -78,6 +100,44 @@ pub(crate) enum Reason {
     Unreached { item: String },
     /// Every mutant runs, because of `input`.
     Full { input: FullInput },
+}
+
+/// Why a change takes the package rule or the target rule: `cause` on a `package` or a
+/// `target` reason.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[allow(
+    dead_code,
+    reason = "coverage-scope bridge: Task 25's resolver builds it"
+)]
+pub(crate) enum Cause {
+    /// A line that holds a token outside every function body: a signature, an attribute
+    /// or a doc comment, an item, a field, a `use`, a `mod`, or a macro's definition or
+    /// invocation outside a body.
+    OutsideBody { file: String, line: usize },
+    /// A line inside a body, in an item nested in the body or in an invocation of a macro
+    /// the trees define. Either can emit an item, such as an impl, that reaches past the
+    /// function.
+    ItemInBody { file: String, line: usize },
+    /// A line inside a body whose code runs when a crate builds: a `const fn`, a build
+    /// script, a proc-macro, or a package a build script or a proc-macro depends on. No
+    /// test's coverage sees it run.
+    CompileTime { file: String, line: usize },
+    /// A line inside the body of a function the map holds no record of, by path or by
+    /// extent, such as one new since the map.
+    UnknownFunction {
+        file: String,
+        line: usize,
+        item: String,
+    },
+    /// A renamed `.rs` file. The packages of both of its paths run.
+    RenamedFile { file: String, base_path: String },
+    /// A changed `.rs` file that an `include_str!`, `include_bytes!` or `include!` with a
+    /// literal path names, in a crate that does not otherwise reach it. The text is that
+    /// crate's data.
+    IncludedFile { file: String, line: usize },
+    /// A line of test-only code. Only the test targets that compile it can see it.
+    TestOnly { file: String, line: usize },
 }
 
 /// Which rule marked the item a test executed.
@@ -199,6 +259,22 @@ pub(crate) enum FullInput {
     /// A changed file that changes how crates build or how their tests run, such as
     /// `Cargo.lock` or `.config/nextest.toml`.
     BuildInput { file: String },
+    /// A changed file that is not a build input, and that no crate root of a workspace
+    /// member reaches: a file that is not Rust, a `.rs` fixture, or a file of a package
+    /// outside the workspace. A test can build its path at run time.
+    #[allow(
+        dead_code,
+        reason = "coverage-scope bridge: Task 25's resolver builds it"
+    )]
+    UnreachedFile { file: String },
+    /// The diff's base side is not the map's tree at `line` of `file`: a line whose hash
+    /// differs, or a file the trees index that the map does not name (`line` 0). The diff
+    /// must start at the tree the map was collected on.
+    #[allow(
+        dead_code,
+        reason = "coverage-scope bridge: Task 26's base check builds it"
+    )]
+    BaseDiffers { file: String, line: usize },
 }
 
 impl FullInput {
@@ -229,6 +305,8 @@ impl FullInput {
             FullInput::CompileTimePackage { .. } => "compile_time_package",
             FullInput::BuildScript { .. } => "build_script",
             FullInput::BuildInput { .. } => "build_input",
+            FullInput::UnreachedFile { .. } => "unreached_file",
+            FullInput::BaseDiffers { .. } => "base_differs",
         }
     }
 }
@@ -666,6 +744,7 @@ impl WorkspacePackages {
                     package_dir: dir.clone(),
                     build_script: target.kind.contains(&TargetKind::CustomBuild),
                     proc_macro: target.kind.contains(&TargetKind::ProcMacro),
+                    test_only: is_test_only(&target.kind),
                 });
             }
             // `compile_time_packages` leaves out the proc-macro package itself.
@@ -752,6 +831,17 @@ impl WorkspacePackages {
             outside: self.outside.clone(),
         }
     }
+}
+
+/// Whether a target of `kinds` is a test, a bench or an example, whose code Cargo
+/// compiles only into that target.
+pub(crate) fn is_test_only(kinds: &[TargetKind]) -> bool {
+    kinds.iter().any(|kind| {
+        matches!(
+            kind,
+            TargetKind::Test | TargetKind::Bench | TargetKind::Example
+        )
+    })
 }
 
 /// The `path` of each entry of a manifest's `[patch.*]` and `[replace]` tables, as
@@ -899,12 +989,33 @@ pub(crate) const PROBED: Probed = Probed {
     macro_at_definition: true,
 };
 
+impl Cause {
+    /// The `kind` it serializes as.
+    #[allow(
+        dead_code,
+        reason = "coverage-scope bridge: Task 26's selection reads it"
+    )]
+    pub(crate) fn kind(&self) -> &'static str {
+        match self {
+            Cause::OutsideBody { .. } => "outside_body",
+            Cause::ItemInBody { .. } => "item_in_body",
+            Cause::CompileTime { .. } => "compile_time",
+            Cause::UnknownFunction { .. } => "unknown_function",
+            Cause::RenamedFile { .. } => "renamed_file",
+            Cause::IncludedFile { .. } => "included_file",
+            Cause::TestOnly { .. } => "test_only",
+        }
+    }
+}
+
 impl Reason {
     /// The `kind` it serializes as.
     pub(crate) fn kind(&self) -> &'static str {
         match self {
             Reason::InDiff => "in_diff",
             Reason::ChangedSinceMap => "changed_since_map",
+            Reason::Package { .. } => "package",
+            Reason::Target { .. } => "target",
             Reason::Test { .. } => "test",
             Reason::Displaced { .. } => "displaced",
             Reason::Unplanned { .. } => "unplanned",
@@ -923,6 +1034,12 @@ impl Reason {
         match self {
             Reason::InDiff => "in_diff".to_owned(),
             Reason::ChangedSinceMap => "changed_since_map".to_owned(),
+            Reason::Package { package, cause } => format!("package {package} {}", cause.kind()),
+            Reason::Target {
+                package,
+                source,
+                cause,
+            } => format!("target {package} {source} {}", cause.kind()),
             Reason::Test { test, item, .. } => format!("test {test} {item}"),
             Reason::Displaced {
                 shape,
@@ -940,6 +1057,51 @@ impl Reason {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    /// A test, bench or example root compiles only into its own target. A library, a
+    /// binary or a build script compiles into the package.
+    #[test]
+    fn only_a_test_bench_or_example_root_is_test_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = Utf8Path::from_path(tmp.path()).unwrap();
+        let files = [
+            "Cargo.toml",
+            "build.rs",
+            "src/lib.rs",
+            "src/main.rs",
+            "tests/it.rs",
+            "benches/b.rs",
+            "examples/e.rs",
+        ];
+        for file in files {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let text = if file == "Cargo.toml" {
+                "[package]\nname = \"p\"\nversion = \"0.0.0\"\nedition = \"2021\"\n"
+            } else {
+                "fn main() {}\n"
+            };
+            std::fs::write(path, text).unwrap();
+        }
+        let workspace = Workspace::open(root).unwrap();
+        let read = WorkspacePackages::read(workspace.metadata());
+        let test_only = read
+            .crates
+            .iter()
+            .map(|c| (c.root.as_str(), c.test_only))
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(
+            test_only,
+            BTreeMap::from([
+                ("benches/b.rs", true),
+                ("build.rs", false),
+                ("examples/e.rs", true),
+                ("src/lib.rs", false),
+                ("src/main.rs", false),
+                ("tests/it.rs", true),
+            ])
+        );
+    }
 
     #[test]
     fn a_path_dependency_or_patch_outside_the_workspace_is_an_outside_package() {

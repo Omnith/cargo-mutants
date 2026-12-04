@@ -3,6 +3,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::RangeInclusive;
+use std::str::FromStr;
 
 use camino::{Utf8Component, Utf8Path, Utf8PathBuf};
 use proc_macro2::{Delimiter, Spacing, TokenStream, TokenTree};
@@ -11,15 +12,16 @@ use syn::spanned::Spanned;
 use syn::token::Brace;
 use syn::visit::Visit;
 use syn::{
-    AttrStyle, Attribute, ForeignItemFn, ForeignItemMacro, ForeignItemStatic, ForeignItemType,
-    ImplItemConst, ImplItemFn, ImplItemMacro, ImplItemType, ItemConst, ItemEnum, ItemExternCrate,
-    ItemFn, ItemForeignMod, ItemImpl, ItemMacro, ItemMod, ItemStatic, ItemStruct, ItemTrait,
-    ItemType, ItemUnion, ItemUse, TraitItemConst, TraitItemFn, TraitItemMacro, TraitItemType,
-    UseTree,
+    AttrStyle, Attribute, ForeignItem, ForeignItemFn, ForeignItemMacro, ForeignItemStatic,
+    ForeignItemType, ImplItem, ImplItemConst, ImplItemFn, ImplItemMacro, ImplItemType, ItemConst,
+    ItemEnum, ItemExternCrate, ItemFn, ItemForeignMod, ItemImpl, ItemMacro, ItemMod, ItemStatic,
+    ItemStruct, ItemTrait, ItemType, ItemUnion, ItemUse, TraitItem, TraitItemConst, TraitItemFn,
+    TraitItemMacro, TraitItemType, UseTree,
 };
 use tracing::trace;
 
 use super::FullInput;
+use super::literals;
 use crate::visit::find_path_attribute;
 
 /// The Rust items of a tree, parsed with `syn`: every file a crate root reaches through
@@ -31,6 +33,35 @@ pub(crate) struct Tree {
     /// path.
     files: BTreeMap<Utf8PathBuf, IndexedFile>,
     crates: Vec<CrateRoot>,
+    /// The names that a `macro_rules!` in an indexed file defines.
+    #[allow(
+        dead_code,
+        reason = "coverage-scope bridge: Task 25's resolver reads it through `Tree::macro_names`"
+    )]
+    macro_names: BTreeSet<String>,
+}
+
+/// Where a line of a file sits, as the scope rules read it (design, Part 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(
+    dead_code,
+    reason = "coverage-scope bridge: Task 25's resolver reads it"
+)]
+pub(crate) enum Place<'t> {
+    /// The line holds no token: it is blank, or holds only a comment that is not a doc
+    /// comment.
+    NoToken,
+    /// Test-only code. Only the test targets whose crate roots reach the file compile it.
+    TestOnly,
+    /// Production code wholly inside the body of `function`, in no item nested in the
+    /// body and in no invocation of a macro the trees define.
+    Body(&'t FnItem),
+    /// Production code inside a function's body, in an item nested in the body or in an
+    /// invocation of a macro the trees define. Either can emit an item that reaches past
+    /// the function.
+    InBodyItem,
+    /// Production code outside every function body.
+    OutsideBody,
 }
 
 /// One indexed file.
@@ -45,8 +76,37 @@ struct IndexedFile {
     /// The module path of the file's top level within its crate, if a crate root reaches
     /// it.
     module: Option<Vec<String>>,
-    /// The index in [`Tree::crates`] of the first crate root that reached it.
-    krate: Option<usize>,
+    /// Each way a crate root reached it, the first first. Empty for a file only a map
+    /// names.
+    reaches: Vec<Reached>,
+    /// What its `mod` and `include!` items reach, as the walk follows them from each
+    /// way the file is reached.
+    children: Vec<Reach>,
+    /// It is test-only: every way a crate root reaches it is through a `#[cfg(test)]`
+    /// module, or from a test, bench or example root.
+    test_only: bool,
+    /// The lines that hold a token, walked into every group with both of its delimiters,
+    /// or `None` for a text that does not tokenize, whose every line holds one.
+    #[allow(
+        dead_code,
+        reason = "coverage-scope bridge: Task 25's resolver reads it through `Tree::place`"
+    )]
+    token_lines: Option<BTreeSet<usize>>,
+    /// The lines of each item that is test code: under `#[cfg(test)]` or
+    /// `cfg(all(…, test, …))`, or with an attribute whose path ends in `test`, its
+    /// attributes and doc comments included.
+    #[allow(
+        dead_code,
+        reason = "coverage-scope bridge: Task 25's resolver reads it through `Tree::place`"
+    )]
+    test_items: Vec<RangeInclusive<usize>>,
+    /// The files that an `include_str!`, `include_bytes!` or `include!` with a literal
+    /// path names, anywhere in the file.
+    #[allow(
+        dead_code,
+        reason = "coverage-scope bridge: Task 25's resolver reads it through `Tree::includers`"
+    )]
+    includes: Vec<Utf8PathBuf>,
     /// Every struct, enum, union and `type` alias outside a function's body.
     types: Vec<TypeDef>,
     /// What each `use` outside a function's body brings in.
@@ -64,6 +124,9 @@ pub(crate) struct CrateRoot {
     pub build_script: bool,
     /// The target is a proc-macro, whose code runs at build time.
     pub proc_macro: bool,
+    /// The target is a test, a bench or an example. Cargo compiles its code only into
+    /// that target, never into a package's library or binaries.
+    pub test_only: bool,
 }
 
 /// A function: free, in an impl, a trait's default, nested in another, or a test.
@@ -76,6 +139,19 @@ pub(crate) struct FnItem {
     pub crate_path: Option<String>,
     /// Its lines, its attributes and doc comments included.
     pub lines: RangeInclusive<usize>,
+    /// The lines strictly between its body's braces, or `None` for a function with no
+    /// body, or one whose braces are on one line or on adjacent lines. A line that holds a
+    /// brace holds part of the signature or nothing, so it is never in the body.
+    pub body: Option<RangeInclusive<usize>>,
+    /// It is a `const fn`, whose body a constant can evaluate when the crate builds.
+    pub const_fn: bool,
+    /// It is test support: test-only code, or code under a `cfg` whose predicate names
+    /// `test` other than inside `not(…)`, such as `cfg(any(test, feature = "testing"))`.
+    pub support: bool,
+    /// The lines inside its body that an item nested in the body holds, and the lines of
+    /// each macro invocation inside the body with the last segment of the macro's path.
+    /// An item's entry has no path. A line in one may reach past the function.
+    pub opaque: Vec<(RangeInclusive<usize>, Option<String>)>,
 }
 
 /// An item a changed line can be in.
@@ -295,7 +371,7 @@ impl Tree {
         also: &BTreeSet<Utf8PathBuf>,
     ) -> Result<Tree, FullInput> {
         let mut texts: BTreeMap<Utf8PathBuf, String> = sources.into_iter().collect();
-        let mut files = BTreeMap::new();
+        let mut files: BTreeMap<Utf8PathBuf, IndexedFile> = BTreeMap::new();
         let mut queue: VecDeque<Reach> = crates
             .iter()
             .enumerate()
@@ -305,6 +381,7 @@ impl Tree {
                 krate: Some(index),
                 mod_dir: parent_dir(&krate.root),
                 test: false,
+                support: false,
             })
             .collect();
         // A file only `also` names is taken once the crate roots reach nothing more, so a
@@ -317,10 +394,20 @@ impl Tree {
                 krate: None,
                 mod_dir: parent_dir(file),
                 test: false,
+                support: false,
             })
             .collect();
+        let mut macro_names = BTreeSet::new();
         while let Some(reach) = queue.pop_front().or_else(|| also.pop_front()) {
-            if files.contains_key(&reach.file) {
+            if let Some(indexed) = files.get_mut(&reach.file) {
+                // Another root, or another `mod` of one root, reaches a file already
+                // indexed. What the file reaches is reached that way too.
+                if let Some(by) = Reached::of(&reach)
+                    && !indexed.reaches.contains(&by)
+                {
+                    indexed.reaches.push(by);
+                    queue.extend(indexed.children.iter().map(|child| child.under(&reach)));
+                }
                 continue;
             }
             let Some(text) = texts.get(&reach.file) else {
@@ -339,25 +426,50 @@ impl Tree {
                 cfg_lines,
                 types,
                 uses,
+                test_items,
+                macro_names: defined,
+                includes,
                 ..
             } = indexer;
             functions.sort_by(|a, b| (a.lines.start(), &a.path).cmp(&(b.lines.start(), &b.path)));
+            macro_names.extend(defined);
             // A file only `also` names is indexed, but nothing it declares is followed:
             // no crate root reaches what it reaches.
-            if reach.module.is_some() {
-                queue.extend(reached);
-            }
+            let children = if reach.module.is_some() {
+                reached
+            } else {
+                Vec::new()
+            };
+            queue.extend(children.iter().map(|child| child.under(&reach)));
             let entry = IndexedFile {
                 text: String::new(),
                 functions,
                 items,
                 cfg_lines,
+                reaches: Reached::of(&reach).into_iter().collect(),
                 module: reach.module,
-                krate: reach.krate,
+                children,
+                test_only: false,
+                token_lines: token_lines(text),
+                test_items,
+                includes,
                 types,
                 uses,
             };
             files.insert(reach.file, entry);
+        }
+        // Whether a file is test code is known only once every way a root reaches it is.
+        for indexed in files.values_mut() {
+            indexed.test_only = !indexed.reaches.is_empty()
+                && indexed
+                    .reaches
+                    .iter()
+                    .all(|by| by.test || crates[by.krate].test_only);
+            if indexed.test_only || indexed.reaches.iter().any(|by| by.support) {
+                for function in &mut indexed.functions {
+                    function.support = true;
+                }
+            }
         }
         // Take each indexed file's text only once the walk, which looks files up by
         // path, is done.
@@ -371,7 +483,112 @@ impl Tree {
         Ok(Tree {
             files,
             crates: crates.to_vec(),
+            macro_names,
         })
+    }
+
+    /// Where `line` of `file`, from 1, sits, or `None` for a file no crate root reaches.
+    /// `macros` are the names a `macro_rules!` defines, in either tree.
+    #[allow(
+        dead_code,
+        reason = "coverage-scope bridge: Task 25's resolver calls it"
+    )]
+    pub(crate) fn place(
+        &self,
+        file: &Utf8Path,
+        line: usize,
+        macros: &BTreeSet<String>,
+    ) -> Option<Place<'_>> {
+        let indexed = self.files.get(file)?;
+        if indexed.reaches.is_empty() {
+            return None;
+        }
+        if indexed
+            .token_lines
+            .as_ref()
+            .is_some_and(|lines| !lines.contains(&line))
+        {
+            return Some(Place::NoToken);
+        }
+        if indexed.test_only || indexed.test_items.iter().any(|item| item.contains(&line)) {
+            return Some(Place::TestOnly);
+        }
+        // Bodies that hold one line nest, so the outermost one starts first.
+        let Some(function) = indexed
+            .functions
+            .iter()
+            .filter(|function| {
+                function
+                    .body
+                    .as_ref()
+                    .is_some_and(|body| body.contains(&line))
+            })
+            .min_by_key(|function| function.body.as_ref().map(|body| *body.start()))
+        else {
+            return Some(Place::OutsideBody);
+        };
+        let opaque = function.opaque.iter().any(|(lines, name)| {
+            lines.contains(&line) && name.as_ref().is_none_or(|name| macros.contains(name))
+        });
+        Some(if opaque {
+            Place::InBodyItem
+        } else {
+            Place::Body(function)
+        })
+    }
+
+    /// The names that a `macro_rules!` anywhere in the tree defines, in a body or not.
+    #[allow(
+        dead_code,
+        reason = "coverage-scope bridge: Task 25's resolver calls it"
+    )]
+    pub(crate) fn macro_names(&self) -> &BTreeSet<String> {
+        &self.macro_names
+    }
+
+    /// Every crate root that reaches `file`.
+    #[allow(
+        dead_code,
+        reason = "coverage-scope bridge: Task 25's resolver calls it"
+    )]
+    pub(crate) fn roots_of(&self, file: &Utf8Path) -> Vec<&CrateRoot> {
+        self.files
+            .get(file)
+            .map(|indexed| self.roots(indexed.krates()))
+            .unwrap_or_default()
+    }
+
+    /// The crate roots whose code names `file` in an `include_str!`, `include_bytes!` or
+    /// `include!` with a literal path, and that do not otherwise reach it.
+    #[allow(
+        dead_code,
+        reason = "coverage-scope bridge: Task 25's resolver calls it"
+    )]
+    pub(crate) fn includers(&self, file: &Utf8Path) -> Vec<&CrateRoot> {
+        let reaching = self
+            .files
+            .get(file)
+            .map(IndexedFile::krates)
+            .unwrap_or_default();
+        let including = self
+            .files
+            .values()
+            .filter(|indexed| indexed.includes.iter().any(|named| named == file))
+            .flat_map(IndexedFile::krates)
+            .collect::<BTreeSet<_>>();
+        self.roots(including.difference(&reaching).copied())
+    }
+
+    /// The crate roots at `krates`, indexes into [`Tree::crates`].
+    #[allow(
+        dead_code,
+        reason = "coverage-scope bridge: Task 25's resolver calls it through `Tree::roots_of` and `Tree::includers`"
+    )]
+    fn roots(&self, krates: impl IntoIterator<Item = usize>) -> Vec<&CrateRoot> {
+        krates
+            .into_iter()
+            .map(|krate| &self.crates[krate])
+            .collect()
     }
 
     /// Whether `file` is indexed.
@@ -508,7 +725,7 @@ impl Tree {
         let Some(indexed) = self.files.get(file) else {
             return Vec::new();
         };
-        let (Some(top), Some(krate)) = (&indexed.module, indexed.krate) else {
+        let (Some(top), Some(krate)) = (&indexed.module, indexed.krate()) else {
             return Vec::new();
         };
         let prefix = top
@@ -520,7 +737,7 @@ impl Tree {
             .iter()
             .filter(|(path, other)| {
                 path.as_path() != file
-                    && other.krate == Some(krate)
+                    && other.krate() == Some(krate)
                     && other.module.as_ref().is_some_and(|module| {
                         module.len() >= prefix.len()
                             && module.iter().zip(&prefix).all(|(a, b)| a == b)
@@ -538,7 +755,7 @@ impl Tree {
     /// The crate root that reached `file` first, through its `mod` and `include!` items.
     /// A file two crates reach is the first one's.
     pub(crate) fn crate_of(&self, file: &Utf8Path) -> Option<&CrateRoot> {
-        self.crates.get(self.files.get(file)?.krate?)
+        self.crates.get(self.files.get(file)?.krate()?)
     }
 
     /// The package directory of the crate root with the longest prefix of `file`.
@@ -551,21 +768,76 @@ impl Tree {
     }
 }
 
+impl IndexedFile {
+    /// The index in [`Tree::crates`] of the first crate root that reached it.
+    fn krate(&self) -> Option<usize> {
+        self.reaches.first().map(|by| by.krate)
+    }
+
+    /// The index in [`Tree::crates`] of each crate root that reached it.
+    #[allow(
+        dead_code,
+        reason = "coverage-scope bridge: Task 25's resolver calls it through `Tree::roots_of` and `Tree::includers`"
+    )]
+    fn krates(&self) -> BTreeSet<usize> {
+        self.reaches.iter().map(|by| by.krate).collect()
+    }
+}
+
+/// One way a crate root reached a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Reached {
+    /// The index in [`Tree::crates`] of the root.
+    krate: usize,
+    /// A `#[cfg(test)]` module on the way declared it.
+    test: bool,
+    /// A `cfg` that names `test` was on an item or module on the way.
+    support: bool,
+}
+
+impl Reached {
+    /// How `reach` reached its file, or `None` for a file only a map names.
+    fn of(reach: &Reach) -> Option<Reached> {
+        Some(Reached {
+            krate: reach.krate?,
+            test: reach.test,
+            support: reach.support,
+        })
+    }
+}
+
 /// A file the walk reached, and where it sits.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Reach {
     file: Utf8PathBuf,
     /// The module path of the file's top level within its crate, or `None` for a file
     /// only a map names.
     module: Option<Vec<String>>,
     /// The index of the crate root that reached it, or `None` for a file only a map
-    /// names.
+    /// names. An indexer records a file a `mod` or `include!` reaches with `None`, and
+    /// the walk places it under the root that reached the declaring file.
     krate: Option<usize>,
     /// The directory in which an unattributed `mod foo;` at the file's top level looks
     /// for `foo.rs` or `foo/mod.rs`.
     mod_dir: Utf8PathBuf,
     /// A `#[cfg(test)]` module declared it, so its functions are test code.
     test: bool,
+    /// A `cfg` that names `test` other than inside `not(…)` is on an item or module that
+    /// declared it, so its functions are test support.
+    support: bool,
+}
+
+impl Reach {
+    /// This file, which a file reached as `parent` declares, as reached that way. An
+    /// indexer records it with only what the declaring file says.
+    fn under(&self, parent: &Reach) -> Reach {
+        Reach {
+            krate: parent.krate,
+            test: self.test || parent.test,
+            support: self.support || parent.support,
+            ..self.clone()
+        }
+    }
 }
 
 /// Collects one file's functions and the files its `mod` and `include!` items reach.
@@ -590,6 +862,18 @@ struct Indexer<'a> {
     test_depth: usize,
     /// The self type of each enclosing `impl`, or `None` for a trait, innermost last.
     self_types: Vec<Option<Vec<String>>>,
+    /// The lines of each item that is test code, its attributes included.
+    test_items: Vec<RangeInclusive<usize>>,
+    /// How many items that are test code enclose the item being visited, itself
+    /// included.
+    test_item_depth: usize,
+    /// How many items under a `cfg` that names `test` enclose the item being visited,
+    /// itself included.
+    support_depth: usize,
+    /// The names its `macro_rules!` items define, at any depth.
+    macro_names: BTreeSet<String>,
+    /// The files its `include_str!`, `include_bytes!` and `include!` invocations name.
+    includes: Vec<Utf8PathBuf>,
 }
 
 impl<'a> Indexer<'a> {
@@ -609,7 +893,39 @@ impl<'a> Indexer<'a> {
             fn_depth: 0,
             test_depth: 0,
             self_types: Vec::new(),
+            test_items: Vec::new(),
+            test_item_depth: 0,
+            support_depth: 0,
+            macro_names: BTreeSet::new(),
+            includes: Vec::new(),
         }
+    }
+
+    /// Visit an item with outer and inner attributes `attrs` that spans `span`, counting
+    /// it as test code or as test support by those attributes.
+    fn attributed(
+        &mut self,
+        attrs: &[Attribute],
+        span: proc_macro2::Span,
+        visit: impl FnOnce(&mut Self),
+    ) {
+        let test = attrs.iter().any(is_test_attribute);
+        let support = attrs.iter().any(is_cfg_support);
+        if test {
+            self.test_items
+                .push(first_line(attrs, span)..=span.end().line);
+        }
+        self.test_item_depth += usize::from(test);
+        self.support_depth += usize::from(support);
+        visit(self);
+        self.support_depth -= usize::from(support);
+        self.test_item_depth -= usize::from(test);
+    }
+
+    /// Whether the item being visited is test support by the items around it in this
+    /// file.
+    fn in_support(&self) -> bool {
+        self.test_item_depth > 0 || self.support_depth > 0
     }
 
     fn mod_dir(&self) -> &Utf8Path {
@@ -647,14 +963,7 @@ impl<'a> Indexer<'a> {
         let test = self.test_depth > 0
             || self.reach.test
             || self.reach.file.components().any(|c| c.as_str() == "tests")
-            || attrs.iter().any(|attr| {
-                is_cfg_test(attr)
-                    || attr
-                        .path()
-                        .segments
-                        .last()
-                        .is_some_and(|s| s.ident == "test")
-            });
+            || attrs.iter().any(is_test_attribute);
         let mut deserialize = FieldDeserialize(false);
         deserialize.visit_block(body);
         let (calls, methods) = calls(body.to_token_stream());
@@ -685,11 +994,19 @@ impl<'a> Indexer<'a> {
                 field_deserialize: deserialize.0,
             },
         });
+        let inside = body.brace_token.span.open().start().line + 1
+            ..=body.brace_token.span.close().start().line - 1;
+        let mut opaque = Opaque::default();
+        opaque.visit_block(body);
         self.functions.push(FnItem {
             file: self.reach.file.clone(),
             path,
             crate_path,
             lines: first..=span.end().line,
+            body: (!inside.is_empty()).then_some(inside),
+            const_fn,
+            support: self.in_support(),
+            opaque: opaque.0,
         });
         self.fn_depth += 1;
         visit(self);
@@ -833,7 +1150,68 @@ impl<'ast> Visit<'ast> for Indexer<'_> {
         if let syn::Item::Verbatim(tokens) = node {
             self.record(None, &[], tokens.span(), None, ItemKind::Verbatim);
         }
-        syn::visit::visit_item(self, node);
+        self.attributed(item_attributes(node), node.span(), |this| {
+            syn::visit::visit_item(this, node);
+        });
+    }
+
+    fn visit_impl_item(&mut self, node: &'ast ImplItem) {
+        let attrs: &[Attribute] = match node {
+            ImplItem::Const(item) => &item.attrs,
+            ImplItem::Fn(item) => &item.attrs,
+            ImplItem::Type(item) => &item.attrs,
+            ImplItem::Macro(item) => &item.attrs,
+            _ => &[],
+        };
+        self.attributed(attrs, node.span(), |this| {
+            syn::visit::visit_impl_item(this, node);
+        });
+    }
+
+    fn visit_trait_item(&mut self, node: &'ast TraitItem) {
+        let attrs: &[Attribute] = match node {
+            TraitItem::Const(item) => &item.attrs,
+            TraitItem::Fn(item) => &item.attrs,
+            TraitItem::Type(item) => &item.attrs,
+            TraitItem::Macro(item) => &item.attrs,
+            _ => &[],
+        };
+        self.attributed(attrs, node.span(), |this| {
+            syn::visit::visit_trait_item(this, node);
+        });
+    }
+
+    fn visit_foreign_item(&mut self, node: &'ast ForeignItem) {
+        let attrs: &[Attribute] = match node {
+            ForeignItem::Fn(item) => &item.attrs,
+            ForeignItem::Static(item) => &item.attrs,
+            ForeignItem::Type(item) => &item.attrs,
+            ForeignItem::Macro(item) => &item.attrs,
+            _ => &[],
+        };
+        self.attributed(attrs, node.span(), |this| {
+            syn::visit::visit_foreign_item(this, node);
+        });
+    }
+
+    fn visit_macro(&mut self, node: &'ast syn::Macro) {
+        let includes = node.path.segments.last().is_some_and(|segment| {
+            segment.ident == "include"
+                || segment.ident == "include_str"
+                || segment.ident == "include_bytes"
+        });
+        if includes
+            && let Some(TokenTree::Literal(literal)) = node.tokens.clone().into_iter().next()
+            && let Ok(literal) = syn::parse2::<syn::LitStr>(TokenTree::Literal(literal).into())
+            && let Some(file) = literals::normalize(&format!(
+                "{}/{}",
+                parent_dir(&self.reach.file),
+                literal.value()
+            ))
+        {
+            self.includes.push(Utf8PathBuf::from(file));
+        }
+        syn::visit::visit_macro(self, node);
     }
 
     fn visit_item_fn(&mut self, node: &'ast ItemFn) {
@@ -1170,9 +1548,10 @@ impl<'ast> Visit<'ast> for Indexer<'_> {
         self.reached.push(Reach {
             file,
             module: self.child_module(&name),
-            krate: self.reach.krate,
+            krate: None,
             mod_dir,
-            test: test || self.test_depth > 0 || self.reach.test,
+            test: test || self.test_depth > 0,
+            support: self.in_support(),
         });
     }
 
@@ -1187,6 +1566,9 @@ impl<'ast> Visit<'ast> for Indexer<'_> {
                 .map(|segment| (segment.ident.to_string(), false)),
         };
         if let Some((name, definition)) = name {
+            if definition {
+                self.macro_names.insert(name.clone());
+            }
             let tokens = node.mac.tokens.clone();
             let (emits, head_ident) = if definition {
                 (emits(tokens), None)
@@ -1215,9 +1597,10 @@ impl<'ast> Visit<'ast> for Indexer<'_> {
             self.reached.push(Reach {
                 file,
                 module,
-                krate: self.reach.krate,
+                krate: None,
                 mod_dir: self.mod_dir().to_owned(),
-                test: self.test_depth > 0 || self.reach.test,
+                test: self.test_depth > 0,
+                support: self.in_support(),
             });
         }
         syn::visit::visit_item_macro(self, node);
@@ -1513,6 +1896,122 @@ fn is_cfg_test(attr: &Attribute) -> bool {
             .any(|tree| matches!(tree, TokenTree::Ident(ident) if ident == "test")),
         _ => false,
     }
+}
+
+/// Whether `attr` makes its item test code: `#[cfg(test)]`, a `cfg(all(…))` that
+/// requires `test`, or an attribute whose path ends in `test`, such as `#[tokio::test]`.
+fn is_test_attribute(attr: &Attribute) -> bool {
+    is_cfg_test(attr)
+        || attr
+            .path()
+            .segments
+            .last()
+            .is_some_and(|s| s.ident == "test")
+}
+
+/// Whether `attr` is a `cfg` whose predicate names `test` other than inside `not(…)`,
+/// such as `cfg(any(test, feature = "testing"))`.
+fn is_cfg_support(attr: &Attribute) -> bool {
+    /// Whether `tokens` name `test` outside every `not(…)` group.
+    fn names_test(tokens: TokenStream) -> bool {
+        let mut tokens = tokens.into_iter().peekable();
+        while let Some(token) = tokens.next() {
+            match token {
+                TokenTree::Ident(ident) if ident == "test" => return true,
+                TokenTree::Ident(ident) if ident == "not" => {
+                    tokens.next_if(|next| matches!(next, TokenTree::Group(_)));
+                }
+                TokenTree::Group(group) if names_test(group.stream()) => return true,
+                _ => {}
+            }
+        }
+        false
+    }
+    if !attr.path().is_ident("cfg") {
+        return false;
+    }
+    let syn::Meta::List(list) = &attr.meta else {
+        return false;
+    };
+    names_test(list.tokens.clone())
+}
+
+/// The attributes of `item`, outer and inner, or none for tokens `syn` keeps whole.
+fn item_attributes(item: &syn::Item) -> &[Attribute] {
+    match item {
+        syn::Item::Const(item) => &item.attrs,
+        syn::Item::Enum(item) => &item.attrs,
+        syn::Item::ExternCrate(item) => &item.attrs,
+        syn::Item::Fn(item) => &item.attrs,
+        syn::Item::ForeignMod(item) => &item.attrs,
+        syn::Item::Impl(item) => &item.attrs,
+        syn::Item::Macro(item) => &item.attrs,
+        syn::Item::Mod(item) => &item.attrs,
+        syn::Item::Static(item) => &item.attrs,
+        syn::Item::Struct(item) => &item.attrs,
+        syn::Item::Trait(item) => &item.attrs,
+        syn::Item::TraitAlias(item) => &item.attrs,
+        syn::Item::Type(item) => &item.attrs,
+        syn::Item::Union(item) => &item.attrs,
+        syn::Item::Use(item) => &item.attrs,
+        _ => &[],
+    }
+}
+
+/// Collects the lines of each item nested in a function's body, with no path, and of each
+/// macro invocation in it, with the last segment of the macro's path. It does not
+/// descend into a nested item, whose whole range it records.
+#[derive(Default)]
+struct Opaque(Vec<(RangeInclusive<usize>, Option<String>)>);
+
+impl Opaque {
+    fn invocation(&mut self, attrs: &[Attribute], mac: &syn::Macro) {
+        let span = mac.span();
+        let name = mac.path.segments.last().map(|s| s.ident.to_string());
+        self.0
+            .push((first_line(attrs, span)..=span.end().line, name));
+    }
+}
+
+impl<'ast> Visit<'ast> for Opaque {
+    fn visit_item(&mut self, node: &'ast syn::Item) {
+        let span = node.span();
+        self.0.push((
+            first_line(item_attributes(node), span)..=span.end().line,
+            None,
+        ));
+    }
+
+    fn visit_expr_macro(&mut self, node: &'ast syn::ExprMacro) {
+        self.invocation(&node.attrs, &node.mac);
+        syn::visit::visit_expr_macro(self, node);
+    }
+
+    fn visit_stmt_macro(&mut self, node: &'ast syn::StmtMacro) {
+        self.invocation(&node.attrs, &node.mac);
+        syn::visit::visit_stmt_macro(self, node);
+    }
+}
+
+/// The lines of `text` that hold a token, walked into every group with both of its
+/// delimiters, or `None` if `text` does not tokenize. A doc comment is an attribute's
+/// tokens, and a string literal holds a token on each of its lines.
+fn token_lines(text: &str) -> Option<BTreeSet<usize>> {
+    fn walk(tokens: TokenStream, lines: &mut BTreeSet<usize>) {
+        for token in tokens {
+            if let TokenTree::Group(group) = &token {
+                lines.insert(group.span_open().start().line);
+                lines.insert(group.span_close().start().line);
+                walk(group.stream(), lines);
+            } else {
+                let span = token.span();
+                lines.extend(span.start().line..=span.end().line);
+            }
+        }
+    }
+    let mut lines = BTreeSet::new();
+    walk(TokenStream::from_str(text).ok()?, &mut lines);
+    Some(lines)
 }
 
 /// The last path segments of the calls whose result type the place they are assigned to
@@ -1921,6 +2420,7 @@ mod test {
             package_dir: Utf8PathBuf::new(),
             build_script: false,
             proc_macro: false,
+            test_only: false,
         }];
         let also = BTreeSet::from(["src/pack.rs".into(), "src/stray.rs".into()]);
         let tree = Tree::parse(sources, &crates, &also).unwrap();
@@ -1941,5 +2441,336 @@ mod test {
                 .map(|c| c.name.as_str()),
             Some("p")
         );
+    }
+
+    /// Each line sits in one place: no token, test-only code, the body of a production
+    /// function, an item or a tree macro's invocation inside a body, or production code
+    /// outside every body (design, Part 2).
+    #[test]
+    fn each_line_sits_in_one_place() {
+        let lib = indoc! {r#"
+            macro_rules! twice {
+                ($e:expr) => {
+                    $e * 2
+                };
+            }
+            /// One.
+            pub fn f(n: u32) -> u32 {
+                // a note
+                let m = n + 1;
+                assert!(m > 0);
+                twice!(m)
+            }
+            pub fn g() -> u32 {
+                use std::cmp::max;
+                max(1, 2)
+            }
+            pub struct S {
+                #[cfg(test)]
+                pub seen: u32,
+            }
+            pub fn h() -> u32 {
+                #[cfg(test)]
+                let _probe = 1;
+                3
+            }
+            pub fn one() -> u32 { 1 }
+            #[cfg(any(test, feature = "testing"))]
+            pub mod testing {
+                pub fn seed() -> u32 {
+                    3
+                }
+            }
+            #[test]
+            fn loose() {
+                assert_eq!(f(1), 4);
+            }
+            #[cfg(test)]
+            mod tests {
+                #[test]
+                fn t() {
+                    assert_eq!(super::h(), 3);
+                }
+            }
+            pub mod shared;
+        "#};
+        let it = indoc! {r#"
+            mod common;
+            #[path = "../src/shared.rs"]
+            mod shared;
+            #[test]
+            fn it() {
+                assert_eq!(common::setup() + shared::s(), 12);
+            }
+        "#};
+        let tree = tree(&[
+            ("src/lib.rs", lib),
+            ("src/shared.rs", "pub fn s() -> u32 {\n    5\n}\n"),
+            ("tests/it.rs", it),
+            ("tests/common/mod.rs", "pub fn setup() -> u32 {\n    7\n}\n"),
+            ("tests/fixtures/x.rs", "pub fn x() -> u32 {\n    9\n}\n"),
+        ]);
+        let place = |file: &str, line: usize| match tree.place(
+            Utf8Path::new(file),
+            line,
+            tree.macro_names(),
+        ) {
+            Some(Place::NoToken) => "no token".to_owned(),
+            Some(Place::TestOnly) => "test-only".to_owned(),
+            Some(Place::Body(function)) => format!("body {}", function.path),
+            Some(Place::InBodyItem) => "in a body's item".to_owned(),
+            Some(Place::OutsideBody) => "outside".to_owned(),
+            None => "unreached".to_owned(),
+        };
+        let rows = [
+            ("src/lib.rs", 3, "outside"),
+            // A doc comment is an attribute of its item.
+            ("src/lib.rs", 6, "outside"),
+            ("src/lib.rs", 7, "outside"),
+            ("src/lib.rs", 8, "no token"),
+            ("src/lib.rs", 9, "body f"),
+            // A macro the tree does not define expands where it is.
+            ("src/lib.rs", 10, "body f"),
+            // One the tree defines can emit an item that reaches past the function.
+            ("src/lib.rs", 11, "in a body's item"),
+            // Any item declared in a body, whatever its kind.
+            ("src/lib.rs", 14, "in a body's item"),
+            ("src/lib.rs", 15, "body g"),
+            // A `cfg(test)` field or statement is not an item, so it is production.
+            ("src/lib.rs", 18, "outside"),
+            ("src/lib.rs", 19, "outside"),
+            ("src/lib.rs", 22, "body h"),
+            ("src/lib.rs", 23, "body h"),
+            // A body on its signature's line is not wholly inside the body.
+            ("src/lib.rs", 26, "outside"),
+            // `cfg(any(test, …))` can compile into another package's build.
+            ("src/lib.rs", 30, "body testing::seed"),
+            ("src/lib.rs", 33, "test-only"),
+            ("src/lib.rs", 35, "test-only"),
+            ("src/lib.rs", 37, "test-only"),
+            ("src/lib.rs", 40, "test-only"),
+            ("src/lib.rs", 41, "test-only"),
+            // A library root reaches this file, so it is production.
+            ("src/shared.rs", 2, "body s"),
+            // Only a test root reaches these.
+            ("tests/it.rs", 3, "test-only"),
+            ("tests/it.rs", 6, "test-only"),
+            ("tests/common/mod.rs", 2, "test-only"),
+            ("tests/fixtures/x.rs", 2, "unreached"),
+        ];
+        for (file, line, expected) in rows {
+            assert_eq!(place(file, line), expected, "{file}:{line}");
+        }
+    }
+
+    /// An item of any kind under `#[cfg(test)]` is test-only, in a module, an impl, a
+    /// trait or an `extern` block. An item beside it without the attribute is not.
+    #[test]
+    fn an_item_of_any_kind_under_cfg_test_is_test_only() {
+        let lib = indoc! {r#"
+            #[cfg(test)]
+            const C: u32 = 1;
+            #[cfg(test)]
+            enum E {}
+            #[cfg(test)]
+            extern crate std as s;
+            #[cfg(test)]
+            extern "C" {}
+            #[cfg(test)]
+            impl S {}
+            #[cfg(test)]
+            macro_rules! m { () => {}; }
+            #[cfg(test)]
+            static T: u32 = 1;
+            #[cfg(test)]
+            struct U;
+            #[cfg(test)]
+            trait Tr {}
+            #[cfg(test)]
+            trait Al = Tr;
+            #[cfg(test)]
+            type Ty = u32;
+            #[cfg(test)]
+            union Un { a: u32 }
+            #[cfg(test)]
+            use std::fmt;
+            pub struct S;
+            impl S {
+                #[cfg(test)]
+                const K: u32 = 1;
+                #[cfg(test)]
+                fn f() {}
+                #[cfg(test)]
+                type A = u32;
+                #[cfg(test)]
+                m!();
+                pub const P: u32 = 2;
+            }
+            pub trait Q {
+                #[cfg(test)]
+                const K: u32;
+                #[cfg(test)]
+                fn f();
+                #[cfg(test)]
+                type A;
+                #[cfg(test)]
+                m!();
+                const P: u32;
+            }
+            extern "C" {
+                #[cfg(test)]
+                fn ff();
+                #[cfg(test)]
+                static FS: u32;
+                #[cfg(test)]
+                type FT;
+                #[cfg(test)]
+                m!();
+                fn live();
+            }
+        "#};
+        let tree = tree(&[("src/lib.rs", lib)]);
+        // Each item's attribute is on its own lines, so the test items are these ranges.
+        let test_only = [1..=26, 29..=36, 40..=47, 51..=58];
+        for line in 1..=60 {
+            let place = tree.place(Utf8Path::new("src/lib.rs"), line, tree.macro_names());
+            assert_eq!(
+                place == Some(Place::TestOnly),
+                test_only.iter().any(|lines| lines.contains(&line)),
+                "src/lib.rs:{line} is {place:?}"
+            );
+        }
+    }
+
+    /// A file is test-only, test support, and of each crate root, by every way a root
+    /// reaches it: through a `mod` or an `include!`, under each `cfg` on the way. A crate
+    /// that includes a file as data is that file's includer.
+    #[test]
+    fn a_file_takes_test_code_support_and_roots_from_every_way_a_root_reaches_it() {
+        let lib = indoc! {r#"
+            #[cfg(test)]
+            mod helpers;
+            #[cfg(any(test, feature = "testing"))]
+            pub mod testing;
+            #[cfg(not(test))]
+            pub mod live;
+            #[cfg(any(unix, windows))]
+            pub mod either;
+            #[cfg(test)]
+            mod t {
+                mod inner;
+                include!("gen_test.rs");
+            }
+            include!("gen.rs");
+            pub mod shared;
+            #[test]
+            fn a_test() {}
+            pub fn plain() -> u32 {
+                1
+            } pub const AFTER: u32 = 2;
+            pub fn data() -> usize {
+                include_str!("../other/src/a.rs").len()
+                    + include_bytes!("../other/src/b.rs").len()
+                    + include!("../other/src/c.rs")
+                    + include_str!("shared/mod.rs").len()
+            }
+            macro_rules! nop {
+                () => {};
+            }
+            pub fn stmt() {
+                nop!();
+                let _ = 1;
+            }
+        "#};
+        let function = |name: &str| format!("pub fn {name}() -> u32 {{\n    1\n}}\n");
+        let tree = tree(&[
+            ("src/lib.rs", lib),
+            ("src/helpers.rs", &format!("{}mod sub;\n", function("h"))),
+            ("src/helpers/sub.rs", &function("hs")),
+            (
+                "src/testing.rs",
+                &format!("{}pub mod deeper;\n", function("seed")),
+            ),
+            ("src/testing/deeper.rs", &function("d")),
+            ("src/live.rs", &function("l")),
+            ("src/either.rs", &function("e")),
+            ("src/t/inner.rs", &function("i")),
+            ("src/gen_test.rs", &function("gt")),
+            ("src/gen.rs", &function("g")),
+            ("src/shared/mod.rs", "pub mod nested;\n"),
+            ("src/shared/nested.rs", &function("n")),
+            (
+                "tests/it.rs",
+                "#[path = \"../src/shared/mod.rs\"]\nmod shared;\n",
+            ),
+            (
+                "other/src/lib.rs",
+                "pub mod a;\npub const X: &str = include_str!(\"x.txt\");\n",
+            ),
+            ("other/src/a.rs", "pub fn a() {}\n"),
+        ]);
+        let place = |file: &str, line: usize| match tree.place(
+            Utf8Path::new(file),
+            line,
+            tree.macro_names(),
+        ) {
+            Some(Place::TestOnly) => "test-only".to_owned(),
+            Some(Place::Body(function)) => format!("body {}", function.path),
+            Some(Place::InBodyItem) => "in a body's item".to_owned(),
+            Some(Place::OutsideBody) => "outside".to_owned(),
+            other => format!("{other:?}"),
+        };
+        let places = [
+            ("src/helpers.rs", 2, "test-only"),
+            ("src/helpers/sub.rs", 2, "test-only"),
+            ("src/t/inner.rs", 2, "test-only"),
+            ("src/gen_test.rs", 2, "test-only"),
+            ("src/gen.rs", 2, "body g"),
+            // Test support is production code to the selection.
+            ("src/testing.rs", 2, "body seed"),
+            ("src/lib.rs", 19, "body plain"),
+            // A closing brace's line is outside the body.
+            ("src/lib.rs", 20, "outside"),
+            ("src/lib.rs", 31, "in a body's item"),
+            ("src/lib.rs", 32, "body stmt"),
+        ];
+        for (file, line, expected) in places {
+            assert_eq!(place(file, line), expected, "{file}:{line}");
+        }
+        let support = tree
+            .functions()
+            .map(|f| (f.path.as_str(), f.support))
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(
+            support,
+            BTreeMap::from([
+                ("a", false),
+                ("a_test", true),
+                ("d", true),
+                ("data", false),
+                ("e", false),
+                ("g", false),
+                ("gt", true),
+                ("h", true),
+                ("hs", true),
+                ("i", true),
+                ("l", false),
+                ("n", false),
+                ("plain", false),
+                ("seed", true),
+                ("stmt", false),
+            ])
+        );
+        let names = |roots: Vec<&CrateRoot>| roots.iter().map(|r| r.name.clone()).collect_vec();
+        let roots_of = |file: &str| names(tree.roots_of(Utf8Path::new(file)));
+        let includers = |file: &str| names(tree.includers(Utf8Path::new(file)));
+        assert_eq!(roots_of("src/shared/nested.rs"), ["p", "it"]);
+        assert_eq!(roots_of("src/lib.rs"), ["p"]);
+        assert_eq!(roots_of("tests/it.rs"), ["it"]);
+        for file in ["other/src/a.rs", "other/src/b.rs", "other/src/c.rs"] {
+            assert_eq!(includers(file), ["p"], "{file}");
+        }
+        // The crate that includes it also reaches it.
+        assert_eq!(includers("src/shared/mod.rs"), Vec::<String>::new());
     }
 }

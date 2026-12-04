@@ -36,16 +36,21 @@ pub(crate) fn try_tree(files: &[(&str, &str)]) -> Result<Tree, FullInput> {
 fn crate_root(path: &Utf8Path) -> Option<CrateRoot> {
     let file_name = path.file_name()?;
     let parent = path.parent()?;
-    let (package_dir, name, build_script) = if file_name == "build.rs" {
-        (parent.to_owned(), "build_script_build".to_owned(), true)
+    let (package_dir, name, build_script, test_only) = if file_name == "build.rs" {
+        (
+            parent.to_owned(),
+            "build_script_build".to_owned(),
+            true,
+            false,
+        )
     } else if file_name == "lib.rs" && parent.file_name() == Some("src") {
         let package_dir = parent.parent()?.to_owned();
         let name = package_dir.file_name().unwrap_or("p").replace('-', "_");
-        (package_dir, name, false)
+        (package_dir, name, false, false)
     } else if parent.file_name() == Some("tests") {
         let package_dir = parent.parent()?.to_owned();
         let name = path.file_stem()?.replace('-', "_");
-        (package_dir, name, false)
+        (package_dir, name, false, true)
     } else {
         return None;
     };
@@ -55,6 +60,7 @@ fn crate_root(path: &Utf8Path) -> Option<CrateRoot> {
         package_dir,
         build_script,
         proc_macro: false,
+        test_only,
     })
 }
 
