@@ -112,7 +112,7 @@ already shows is not this item's. Say so in the report rather than fixing it.
 | I | 20 | docs, version, the whole gate |
 | J | 21 | `impl.md` |
 | K | 22, 23 | pull request, reviews, merge. The rev for `jast-platform`. Task 22 Step 3 and Task 23 wait for Batch O |
-| L to O | 24 to 30 | the inversion of 2026-12-03. Its own table is under The inversion, below |
+| L to R | 24 to 32 | the inversion of 2026-12-03 and its reduction of 2026-12-04. Its own table is under The inversion and its reduction, below |
 
 ---
 
@@ -130,9 +130,10 @@ already shows is not this item's. Say so in the report rather than fixing it.
 | `src/span.rs` | `Span` and `LineColumn` derive `Deserialize` |
 | `src/scope/mod.rs` | new. `Reason`, `Because`, `FullInput`, `Probed`, `PROBED`, `Packages`, and the entry point for `main.rs` |
 | `src/scope/diff.rs` | new. `Changes`, `FileChange` |
-| `src/scope/lines.rs` | new. `LineMap` |
+| `src/scope/lines.rs` | new. `LineMap`. Deleted in Task 27 |
 | `src/scope/tree.rs` | new. `Tree`, `CrateRoot`, `FnItem` |
-| `src/scope/resolve.rs` | new. `resolve`, `Resolution`, `Mark`, `Target`, `Why` |
+| `src/scope/resolve.rs` | new. `resolve`, `Resolution`, `Mark`, `Target`, `Why`. Deleted in Task 27 |
+| `src/scope/rules.rs` | new in Task 24. `Mark`, `Resolution`, `resolve` and `verdict_holds`: the body, target and package rules |
 | `src/scope/typename.rs`, `src/scope/paths.rs` | new. The type-name rule and `COMPANIONS`. Name resolution, shared with the caller rule |
 | `src/scope/callers.rs`, `src/scope/foreign.rs`, `src/scope/displace.rs`, `src/scope/literals.rs` | new. The caller rule, `ForeignNames` and `MethodCallers`, the displacement shapes, non-Rust paths |
 | `src/scope/select.rs` | new. `Candidate`, `select`, `Selection` |
@@ -145,8 +146,8 @@ already shows is not this item's. Say so in the report rather than fixing it.
 | `NEWS.md`, `book/src/coverage-scope.md`, `book/src/SUMMARY.md`, `book/src/in-diff.md`, `Cargo.toml`, `Cargo.lock` | docs and version |
 | `docs/work/coverage-scope/design.md` | Measured 19 from the `rust-src` probe. Measured 20 from Batch B: where a test binary's source path is. Step (d)'s probe takes the next number. Any further fact execution finds. **This row gave 20 to step (d). Batch B used 20 first** |
 | `docs/work/coverage-scope/impl.md` | new, Batch I |
-| `src/scope/callers.rs`, `foreign.rs`, `displace.rs`, `typename.rs`, `paths.rs` | deleted in Task 25, with the literal scanner in `literals.rs` and the item kinds in `tree.rs`. The rules they held enumerated kinds of change, which the decision of 2026-12-03 replaces with the package rule |
-| `src/coverage_map.rs` | Task 26: `Toolchain`, `build_inputs_hash`, map version 2 |
+| `src/scope/callers.rs`, `foreign.rs`, `displace.rs`, `typename.rs`, `paths.rs` | deleted in Task 27, with `resolve.rs`, `lines.rs`, the literal scanner in `literals.rs` and the item kinds in `tree.rs`. The rules they held enumerated kinds of change, which the decisions of 2026-12-03 and 2026-12-04 replace with the body, target and package rules |
+| `src/coverage_map.rs` | Task 28: `Toolchain`, `build_inputs_hash`, map version 2 |
 
 ---
 
@@ -4689,7 +4690,7 @@ focus as a list of paths.
 - [ ] **Step 2: reviews.** The orchestrator dispatches a code and architecture review and then an
   adversarial review over the diff. Fold every verified CRITICAL, HIGH and MEDIUM finding on the
   same branch. Re-run the Task 20 gate after the folds.
-- [ ] **Step 3: merge, after Task 30,** with `gh pr merge --repo Omnith/cargo-mutants --merge --delete-branch`,
+- [ ] **Step 3: merge, after Task 32,** with `gh pr merge --repo Omnith/cargo-mutants --merge --delete-branch`,
   once every check that exists has passed. Merge only with Kane's word: this is a code pull request.
   Then `git -C ~/repos/cargo-mutants pull omnith main`. Remove the worktree
   `~/repos/cargo-mutants-wt-cvsx` and its target.
@@ -4715,14 +4716,19 @@ This item does the same.
 
 ---
 
-## The inversion, 2026-12-03 (Batches L to O)
+## The inversion and its reduction (Batches L to R)
 
-Kane's decision of 2026-12-03 inverts the selector's default (design, Approach, Decision). The
-selector scopes precisely only an edit wholly inside the body of a function the map knows. Any
-other change in a Rust file takes the package rule. A file no crate root reaches, or a build
-input, runs every mutant. Tasks 24 to 30 build it, delete what it makes dead, add the map checks,
-measure it on rbp, and update the pull request. Task 22's Step 3 (merge) and Task 23 wait for
-Task 30.
+Kane's decision of 2026-12-03 inverted the selector's default. His decision of 2026-12-04 reduced
+it to four parts: the body rule, the target rule, the package rule, and full (design, Approach,
+Decision, 2026-12-04). Tasks 24 to 27 build it, one task and one dispatch each. Task 28 adds the
+toolchain and build-input checks. Task 29 brings `NEWS.md` and the book to the code. Task 30
+measures the rule on rbp. Tasks 31 and 32 run the whole gate and update the pull request. Task
+22's Step 3 (merge) and Task 23 wait for Task 32.
+
+**This section planned the second decision of 2026-12-03 in Tasks 24 to 30: item rules, a `use`
+rule, a doc rule, a name search and item identity by text, in one batch. That plan was wrong:**
+each rule held only while a list of channels was complete, and the fifth review found six entries
+missing. None of it was built.
 
 The execution rules above hold for every batch here. The worktree is
 `~/repos/cargo-mutants-wt-cvs`, branch `feat/cvs-2-coverage-scope`. Push to `omnith`: `origin` is
@@ -4731,55 +4737,507 @@ upstream and refuses with 403. Two uncommitted files belong to graft, ` M .gitig
 
 | Batch | Tasks | Ends with |
 |---|---|---|
-| L | 24, 25 | the body rule, the package rule, `unreached_file`, the concurrency verdict (M1), and the dead rules deleted. One commit, because Task 24 leaves code that only Task 25's deletion makes lint-clean |
-| M | 26, 27 | the toolchain and build-input checks (M2, M3), map version 2. `NEWS.md` and the book |
-| N | 28 | the measurement on rbp's last 20 code pull requests, in design Measured 25 |
-| O | 29, 30 | the whole gate, `impl.md`, the pull request updated and reviewed |
+| L | 24 | the tree partition and the new types. One commit |
+| M | 25 | the resolver and the concurrency verdict. One commit |
+| N | 26 | the selection against the new marks, `base_differs`, and `scope_mutants` switched to them. One commit |
+| O | 27 | the dead rules deleted, with every bridge allow. One commit |
+| P | 28, 29 | the toolchain and build-input checks, map version 2. `NEWS.md` and the book |
+| Q | 30 | the measurement on rbp, in design Measured 27 |
+| R | 31, 32 | the whole gate, `impl.md`, the pull request updated and reviewed |
 
-**M1 moved into Task 24.** The concurrency verdict reads the marks, and Task 24 replaces the mark
-type, so the verdict's new rule lands with it.
+**The bridge.** Tasks 24 to 26 add code beside code they leave in place, and Task 26 leaves the old
+resolver dead. Each item that is dead between two tasks carries
+`#[allow(dead_code, reason = "coverage-scope bridge: <what uses or deletes it>")]`. It is
+`#[allow]`, not `#[expect]`. An item whose only consumer is test code fulfils an expectation in one
+target and leaves it unfulfilled in the other (jast-platform `AGENTS.md`, Measured facts). An item
+that a later task starts to use would leave an expectation unfulfilled too. `#[allow]` says nothing
+when it is no longer needed. Task 27 removes every one, and `git grep -n "coverage-scope bridge"`
+names nothing after it.
 
-**The second decision of 2026-12-03 folds into the same batches.** Design, Approach, Decision,
-second, holds it. Task 24 gains the item rules, the `use` rule, the target rule and the base
-check, in Steps 3a, 4, 4a and 6 to 10. Task 25 also deletes the bridge from C to B: `LineMap`,
-`changed_since_map`, `lagged_span` and `test_not_in_tree`. Task 26 records the build environment.
-Task 28 passes the diff from the map's commit and counts each map on its own machine class. The
-adversarial review's findings of `d013e25` land as this table says:
+**Test bodies below are verbatim, and each must fail first.** Design Measured 26 ran the new tests
+against `557b6e2` and quotes each RED. Where a RED is a compile error until a later step adds a
+name, the step says so, and says the failure to watch for after the stub. That second failure is
+predicted, not measured: watch it. A test that passes at `557b6e2` pins behaviour the tree has. Its
+step says which code to break by hand after the task lands. Watch it fail, then restore the code
+with an edit, never with `git checkout --`.
+
+**The fifth review of `557b6e2`, 2026-12-04:**
 
 | Finding | Where |
 |---|---|
-| HIGH 1: coverage at C used as coverage at B | Step 3a's first test, Step 10, Task 25 |
-| HIGH 2: a test added selects its package | Step 3a's second test, Steps 4 and 4a, Step 8 |
-| MEDIUM 1: a `.rs` file another package includes as data | Step 3a's fourth test, Steps 7 and 8 |
-| MEDIUM 2: `cfg(any(test, …))` and the concurrency verdict | Step 4's verdict test, Step 8 |
-| MEDIUM 3: a map built in CI reads `machine_differs` on a Mac | Task 28, Steps 5 and 6 |
-| MEDIUM 4: clause 3 and the `package_dir: None` branch untested | Step 3a's third test |
-| LOW: a nested function's signature takes the outer body rule | answered: nothing outside the outer function names it (design, Part 2, A body). No change |
-| LOW: workspace function-like proc-macros and `use … as` macro aliases | answered: the name search counts every whole-word use, a `use` line included, so an alias's line is a use outside a body and takes the fallback. A workspace proc-macro's crate is `compile_time`. No change |
-| LOW: the toolchain misses `CARGO_PROFILE_*`, `CARGO_TARGET_<TRIPLE>_RUSTFLAGS` and the wrappers | Task 26, Steps 1 to 3 |
-| LOW: `rustc -vV` runs in the wrong directory | answered: Task 26 Step 3 runs it in the workspace root. No code exists yet to probe. The step's reviewer checks the directory |
-| LOW: an `impl Trait` or async return type is observable without running the function | answered: a signature line is outside the body, so the changed-item rule reads every use of the name, or the fallback takes it |
-| LOW: the `s2` and `s3` heads do not compile | answered: the resolver reads text and never compiles it. The rows test resolution, not the program |
-| LOW: Open question 8's proof method conflicts with Part 4 | design Open question 8 is rbp's. A search proves only that no test names a path literally. rbp accepts a path built at run time as a residual, or keeps the path in the diff |
+| H1 to H6: holes in the added, removed and changed-item rules, the `use` rule, the channel list and the name search's scopes | deleted with those rules (design, Decision, 2026-12-04). No code holds them, so no test |
+| M1: Measured 25 miscounted `62ee212a`, and gave the withdrawn rule's figures | design Measured 25, restated for column T |
+| M2: Task 28's maps | Task 30 |
+| M3: each new test's true RED | design Measured 26, and each step's RED line below |
+| M4: one batch for the whole change | Tasks 24 to 27, and The bridge |
+| L3: a `cfg(test)` field or statement in production code | design Part 2. Task 24's partition test, rows 18, 19, 22 and 23 |
+| L4: target-rule rows with `package_dir: Some(..)`, and another target left out | Task 26 Step 1, `a_test_only_change_selects_what_its_own_target_s_tests_executed` |
+| L5: lag | design Measured 25, Three inputs the diffs do not measure |
 
-**Test bodies below are verbatim, and each must fail first.** Measured 22 ran Steps 2 to 4's
-select and resolve tests against `abf4e31` and quotes their failures. Where a test's RED is a
-compile error until a later step adds a name, the step says so. That is not a RED: run it again
-after the stub, and watch it fail for the reason given.
+**The adversarial review of `d013e25`, folds the reduction keeps:**
+
+| Finding | Where |
+|---|---|
+| HIGH 1: coverage at C used as coverage at B | Task 26 Step 1's `the_diff_starts_…`, Task 26 Step 3's base check, Task 27's deletion of the bridge from C to B |
+| HIGH 2: a test added selects its package | Task 26 Step 1's `a_test_only_change_…`: the target rule takes it |
+| MEDIUM 1: a `.rs` file another package includes as data | Task 24 Step 6 (`includers`), Task 25 Step 4, Task 26 Step 1's `a_file_another_crate_…` |
+| MEDIUM 2: `cfg(any(test, …))` and the concurrency verdict | Task 24 Step 5 (`support`), Task 25 Step 2's verdict test |
+| MEDIUM 3: a map built in CI reads `machine_differs` on a Mac | Task 30 |
+| MEDIUM 4: clause 3 and the `package_dir: None` branch untested | Task 26 Step 1's `a_package_mark_reaches_…` |
+| LOW: a nested function's signature takes the outer body rule | answered differently: every item nested in a body takes the package rule (design, Part 2) |
+| LOW: the toolchain misses `CARGO_PROFILE_*`, `CARGO_TARGET_<TRIPLE>_RUSTFLAGS` and the wrappers | Task 28, Steps 1 to 3 |
+| LOW: `rustc -vV` runs in the wrong directory | Task 28 Step 3 runs it in the workspace root. The step's reviewer checks the directory |
+| LOW: an `impl Trait` or async return type is observable without running the function | a signature line takes the package rule. A body edit that changes the hidden type is a residual (design, Part 2) |
+| LOW: the `s2` and `s3` heads do not compile | answered: the resolver reads text and never compiles it |
+| LOW: Open question 8's proof method conflicts with Part 4 | design Open question 8 is rbp's |
 
 ---
 
-## Task 24: the body rule and the package rule (Batch L)
+## Task 24: the tree partition and the new types (Batch L)
 
-**Files:** modify `src/scope/{mod.rs,resolve.rs,select.rs,tree.rs,test_util.rs}`,
-`src/schemata/mod.rs`, `src/list.rs` if it renders a reason, `tests/main.rs`.
+**Files:** modify `src/scope/tree.rs`, `src/scope/test_util.rs`, `src/scope/mod.rs`,
+`src/schemata/mod.rs`, `src/list.rs` if it matches on `Reason` or `FullInput`. Create
+`src/scope/rules.rs`.
 
 - [ ] **Step 1: start.** `df -h /System/Volumes/Data` (stop under 12 GiB). Run the whole
   `cargo nextest run --all-features --test-threads 2` and record the pass, fail and skip counts at
-  `abf4e31` and the design commit, as the baseline.
+  the starting commit, with the name of every failure. Task 27 compares against them.
 
-- [ ] **Step 2: two test helpers in `src/scope/test_util.rs`**, beside `unified`. They are test
-  code, so they are verbatim:
+- [ ] **Step 2: the partition test, in `src/scope/tree.rs`'s `mod test`.** Verbatim:
+
+```rust
+    /// Each line sits in one place: no token, test-only code, the body of a production
+    /// function, an item or a tree macro's invocation inside a body, or production code
+    /// outside every body (design, Part 2).
+    #[test]
+    fn each_line_sits_in_one_place() {
+        let lib = indoc! {r#"
+            macro_rules! twice {
+                ($e:expr) => {
+                    $e * 2
+                };
+            }
+            /// One.
+            pub fn f(n: u32) -> u32 {
+                // a note
+                let m = n + 1;
+                assert!(m > 0);
+                twice!(m)
+            }
+            pub fn g() -> u32 {
+                use std::cmp::max;
+                max(1, 2)
+            }
+            pub struct S {
+                #[cfg(test)]
+                pub seen: u32,
+            }
+            pub fn h() -> u32 {
+                #[cfg(test)]
+                let _probe = 1;
+                3
+            }
+            pub fn one() -> u32 { 1 }
+            #[cfg(any(test, feature = "testing"))]
+            pub mod testing {
+                pub fn seed() -> u32 {
+                    3
+                }
+            }
+            #[test]
+            fn loose() {
+                assert_eq!(f(1), 4);
+            }
+            #[cfg(test)]
+            mod tests {
+                #[test]
+                fn t() {
+                    assert_eq!(super::h(), 3);
+                }
+            }
+            pub mod shared;
+        "#};
+        let it = indoc! {r#"
+            mod common;
+            #[path = "../src/shared.rs"]
+            mod shared;
+            #[test]
+            fn it() {
+                assert_eq!(common::setup() + shared::s(), 12);
+            }
+        "#};
+        let tree = tree(&[
+            ("src/lib.rs", lib),
+            ("src/shared.rs", "pub fn s() -> u32 {\n    5\n}\n"),
+            ("tests/it.rs", it),
+            ("tests/common/mod.rs", "pub fn setup() -> u32 {\n    7\n}\n"),
+            ("tests/fixtures/x.rs", "pub fn x() -> u32 {\n    9\n}\n"),
+        ]);
+        let place = |file: &str, line: usize| match tree.place(
+            Utf8Path::new(file),
+            line,
+            tree.macro_names(),
+        ) {
+            Some(Place::NoToken) => "no token".to_owned(),
+            Some(Place::TestOnly) => "test-only".to_owned(),
+            Some(Place::Body(function)) => format!("body {}", function.path),
+            Some(Place::InBodyItem) => "in a body's item".to_owned(),
+            Some(Place::OutsideBody) => "outside".to_owned(),
+            None => "unreached".to_owned(),
+        };
+        let rows = [
+            ("src/lib.rs", 3, "outside"),
+            // A doc comment is an attribute of its item.
+            ("src/lib.rs", 6, "outside"),
+            ("src/lib.rs", 7, "outside"),
+            ("src/lib.rs", 8, "no token"),
+            ("src/lib.rs", 9, "body f"),
+            // A macro the tree does not define expands where it is.
+            ("src/lib.rs", 10, "body f"),
+            // One the tree defines can emit an item that reaches past the function.
+            ("src/lib.rs", 11, "in a body's item"),
+            // Any item declared in a body, whatever its kind.
+            ("src/lib.rs", 14, "in a body's item"),
+            ("src/lib.rs", 15, "body g"),
+            // A `cfg(test)` field or statement is not an item, so it is production.
+            ("src/lib.rs", 18, "outside"),
+            ("src/lib.rs", 19, "outside"),
+            ("src/lib.rs", 22, "body h"),
+            ("src/lib.rs", 23, "body h"),
+            // A body on its signature's line is not wholly inside the body.
+            ("src/lib.rs", 26, "outside"),
+            // `cfg(any(test, …))` can compile into another package's build.
+            ("src/lib.rs", 30, "body testing::seed"),
+            ("src/lib.rs", 33, "test-only"),
+            ("src/lib.rs", 35, "test-only"),
+            ("src/lib.rs", 37, "test-only"),
+            ("src/lib.rs", 40, "test-only"),
+            ("src/lib.rs", 41, "test-only"),
+            // A library root reaches this file, so it is production.
+            ("src/shared.rs", 2, "body s"),
+            // Only a test root reaches these.
+            ("tests/it.rs", 3, "test-only"),
+            ("tests/it.rs", 6, "test-only"),
+            ("tests/common/mod.rs", 2, "test-only"),
+            ("tests/fixtures/x.rs", 2, "unreached"),
+        ];
+        for (file, line, expected) in rows {
+            assert_eq!(place(file, line), expected, "{file}:{line}");
+        }
+    }
+```
+
+  Run: `cargo nextest run --all-features -E 'test(/scope::tree::test::each_line_sits/)'`.
+  RED at `557b6e2` (design Measured 26): it does not compile, with E0433 for `Place` and E0599
+  for `place` and `macro_names`. Add Step 6's names as stubs first: `place` returns `None`, and
+  `macro_names` returns an empty set the tree holds. Then watch it fail at its first row:
+  `left: "unreached"`, `right: "outside"`, `src/lib.rs:3`. That failure is predicted.
+
+- [ ] **Step 3: the test layout marks a `tests/` root as test-only.** In `src/scope/test_util.rs`,
+  `crate_root` becomes, verbatim:
+
+```rust
+/// The crate `path` is the root of, by the layout [`tree`] describes.
+fn crate_root(path: &Utf8Path) -> Option<CrateRoot> {
+    let file_name = path.file_name()?;
+    let parent = path.parent()?;
+    let (package_dir, name, build_script, test_only) = if file_name == "build.rs" {
+        (parent.to_owned(), "build_script_build".to_owned(), true, false)
+    } else if file_name == "lib.rs" && parent.file_name() == Some("src") {
+        let package_dir = parent.parent()?.to_owned();
+        let name = package_dir.file_name().unwrap_or("p").replace('-', "_");
+        (package_dir, name, false, false)
+    } else if parent.file_name() == Some("tests") {
+        let package_dir = parent.parent()?.to_owned();
+        let name = path.file_stem()?.replace('-', "_");
+        (package_dir, name, false, true)
+    } else {
+        return None;
+    };
+    Some(CrateRoot {
+        name,
+        root: path.to_owned(),
+        package_dir,
+        build_script,
+        proc_macro: false,
+        test_only,
+    })
+}
+```
+
+- [ ] **Step 4: a crate root knows whether only tests compile it.** On `CrateRoot`, after
+  `proc_macro`:
+
+```rust
+    /// The target is a test, a bench or an example. Cargo compiles its code only into
+    /// that target, never into a package's library or binaries.
+    pub test_only: bool,
+```
+
+  INTENT: both production constructors set it from the target's kinds:
+  `target.kind.contains(&TargetKind::Test)`, `Bench` or `Example`. They are
+  `WorkspacePackages::read` (`src/scope/mod.rs:663`) and the tree reader in
+  `src/schemata/mod.rs:2310`. The test constructor at `tree.rs:1918` sets `false`.
+
+- [ ] **Step 5: each function knows its body.** On `FnItem`, after `lines`:
+
+```rust
+    /// The lines strictly between its body's braces, or `None` for a function with no
+    /// body, or one whose braces are on one line or on adjacent lines. A line that holds a
+    /// brace holds part of the signature or nothing, so it is never in the body.
+    pub body: Option<RangeInclusive<usize>>,
+    /// It is a `const fn`, whose body a constant can evaluate when the crate builds.
+    pub const_fn: bool,
+    /// It is test support: test-only code, or code under a `cfg` whose predicate names
+    /// `test` other than inside `not(…)`, such as `cfg(any(test, feature = "testing"))`.
+    pub support: bool,
+    /// The lines inside its body that an item nested in the body holds, and the lines of
+    /// each macro invocation inside the body with the last segment of the macro's path.
+    /// An item's entry has no path. A line in one may reach past the function.
+    pub opaque: Vec<(RangeInclusive<usize>, Option<String>)>,
+```
+
+  INTENT, in `Indexer::function`, which `visit_item_fn`, `visit_impl_item_fn` and
+  `visit_trait_item_fn` call:
+  - `body` from `block.brace_token.span`: the open brace's line plus one, to the close brace's
+    line less one.
+  - `const_fn` as the indexer computes it today for `ItemKind::Function`.
+  - `support`: the function is test-only (Step 6), or a `cfg` whose tokens hold the ident `test`
+    outside a `not(…)` group is on it or on an item or module around it. Write that predicate
+    beside `is_cfg_test` (`tree.rs:1500`). `is_cfg_test` keeps its meaning.
+  - `opaque`: a `syn::visit::Visit` over the block. It records each `Stmt::Item`, of any kind,
+    with no path, and each `ExprMacro` and `StmtMacro` with its path's last segment. It does not
+    descend into a nested item, whose whole range is already recorded.
+
+  Leave the `test` flag of `ItemKind::Function` and its path check at `tree.rs:649` as they are.
+  The old resolver reads them until Task 27 deletes both.
+
+- [ ] **Step 6: where a line sits.** In `src/scope/tree.rs`, beside `Tree`:
+
+```rust
+/// Where a line of a file sits, as the scope rules read it (design, Part 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Place<'t> {
+    /// The line holds no token: it is blank, or holds only a comment that is not a doc
+    /// comment.
+    NoToken,
+    /// Test-only code. Only the test targets whose crate roots reach the file compile it.
+    TestOnly,
+    /// Production code wholly inside the body of `function`, in no item nested in the
+    /// body and in no invocation of a macro the trees define.
+    Body(&'t FnItem),
+    /// Production code inside a function's body, in an item nested in the body or in an
+    /// invocation of a macro the trees define. Either can emit an item that reaches past
+    /// the function.
+    InBodyItem,
+    /// Production code outside every function body.
+    OutsideBody,
+}
+```
+
+  On `Tree`:
+
+```rust
+    /// Where `line` of `file`, from 1, sits, or `None` for a file no crate root reaches.
+    /// `macros` are the names a `macro_rules!` defines, in either tree.
+    pub(crate) fn place(
+        &self,
+        file: &Utf8Path,
+        line: usize,
+        macros: &BTreeSet<String>,
+    ) -> Option<Place<'_>>
+
+    /// The names that a `macro_rules!` anywhere in the tree defines, in a body or not.
+    pub(crate) fn macro_names(&self) -> &BTreeSet<String>
+
+    /// Every crate root that reaches `file`.
+    pub(crate) fn roots_of(&self, file: &Utf8Path) -> Vec<&CrateRoot>
+
+    /// The crate roots whose code names `file` in an `include_str!`, `include_bytes!` or
+    /// `include!` with a literal path, and that do not otherwise reach it.
+    pub(crate) fn includers(&self, file: &Utf8Path) -> Vec<&CrateRoot>
+```
+
+  INTENT for `place`, in this order:
+  - `None` when no root reaches `file`.
+  - `NoToken` when no token touches the line. `IndexedFile` keeps the sorted line ranges of every
+    token of `text.parse::<proc_macro2::TokenStream>()`, walked into every group, with both of a
+    group's delimiters. A doc comment is an attribute token, so it holds a token. A multi-line
+    string literal holds a token on each of its lines.
+  - `TestOnly` when the line lies in a test-only item, or the file is test-only. The indexer
+    records per file the line ranges of each item, `syn`'s `Item`, `ImplItem`, `TraitItem` and
+    `ForeignItem` and each `Stmt::Item`, that carries `is_cfg_test` or an attribute whose path
+    ends in `test`, attributes and doc comments included. A file is test-only when a `mod` under
+    `is_cfg_test` declares it, or when every root that reaches it has `test_only`. A field, a
+    statement, an expression or a match arm is not an item (design, Part 2).
+  - The outermost function whose `body` holds the line, that is, one whose own lines lie in no
+    other function's body. None is `OutsideBody`.
+  - `InBodyItem` when the line lies in one of that function's `opaque` ranges whose path is
+    `None` or a name in `macros`. Otherwise `Body`.
+
+  INTENT for `macro_names`: the indexer records the ident of every `macro_rules!` item at any
+  depth, an `Item::Macro` whose path is `macro_rules` and that has an ident.
+
+  INTENT for `roots_of`: the roots the reach walk already records for each file. `crate_of` returns
+  the first of them.
+
+  INTENT for `includers`: the indexer records each `include_str!`, `include_bytes!` and `include!`
+  invocation whose first argument is a string literal, in any position, resolved against the
+  including file's directory with `scope::literals::normalize`. `includers` returns each root that
+  reaches an including file and does not reach `file`. Task 25 reads it. Until then it carries the
+  bridge allow.
+
+- [ ] **Step 7: the new types.** Create `src/scope/rules.rs`, declared `mod rules;` in
+  `src/scope/mod.rs` beside `mod resolve;`:
+
+```rust
+//! What each changed line of a diff marks.
+//!
+//! A line wholly inside the body of a production function marks that function. A line
+//! of test-only code marks each test target that compiles it. Any other line of a Rust
+//! file marks its package. A build input, or a file no crate root reaches, is an input
+//! no rule resolves (design, Part 2).
+
+/// One thing a changed line marks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Mark {
+    /// A line wholly inside the body of the production function at `path` of `file`
+    /// changed. The tests that executed the function at the map are marked.
+    Body {
+        file: Utf8PathBuf,
+        path: String,
+        /// The function's lines at the base, which are its lines at the map, its
+        /// attributes and doc comments included.
+        lines: RangeInclusive<usize>,
+        /// The first changed line that marked it, for a cause that names it.
+        line: usize,
+        /// The function is test support (`FnItem::support`).
+        support: bool,
+    },
+    /// A change in production code of the package at `package_dir` that the body rule
+    /// does not hold. Every mutant of that package and of its dependents runs, and every
+    /// mutant a test of those packages executed at the map.
+    Package { package_dir: Utf8PathBuf, cause: Cause },
+    /// A change in test-only code that the test target whose crate root is `source`, in
+    /// the package at `package_dir`, compiles. Every mutant a test of that target
+    /// executed at the map runs, and, for a library's or a binary's own unit tests,
+    /// every `none`-plan mutant of that crate.
+    Target {
+        package_dir: Utf8PathBuf,
+        source: Utf8PathBuf,
+        cause: Cause,
+    },
+}
+
+/// What a diff marks, or the input that makes every mutant run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Resolution {
+    /// Every mark: at most one per function, one per package and one per test target.
+    Marked(Vec<Mark>),
+    /// An input no rule resolves, so every mutant runs.
+    Unresolved(FullInput),
+}
+```
+
+  `rules.rs` imports `RangeInclusive`, `Utf8PathBuf`, and `Cause` and `FullInput` from `super`. A
+  target's `source` is relative to its package directory, as a map test's `source` is.
+
+  In `src/scope/mod.rs`, beside `Reason`:
+
+```rust
+/// Why a change takes the package rule or the target rule: `cause` on a `package` or a
+/// `target` reason.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum Cause {
+    /// A line that holds a token outside every function body: a signature, an attribute
+    /// or a doc comment, an item, a field, a `use`, a `mod`, or a macro's definition or
+    /// invocation outside a body.
+    OutsideBody { file: String, line: usize },
+    /// A line inside a body, in an item nested in the body or in an invocation of a macro
+    /// the trees define. Either can emit an item, such as an impl, that reaches past the
+    /// function.
+    ItemInBody { file: String, line: usize },
+    /// A line inside a body whose code runs when a crate builds: a `const fn`, a build
+    /// script, a proc-macro, or a package a build script or a proc-macro depends on. No
+    /// test's coverage sees it run.
+    CompileTime { file: String, line: usize },
+    /// A line inside the body of a function the map holds no record of, by path or by
+    /// extent, such as one new since the map.
+    UnknownFunction {
+        file: String,
+        line: usize,
+        item: String,
+    },
+    /// A renamed `.rs` file. The packages of both of its paths run.
+    RenamedFile { file: String, base_path: String },
+    /// A changed `.rs` file that an `include_str!`, `include_bytes!` or `include!` with a
+    /// literal path names, in a crate that does not otherwise reach it. The text is that
+    /// crate's data.
+    IncludedFile { file: String, line: usize },
+    /// A line of test-only code. Only the test targets that compile it can see it.
+    TestOnly { file: String, line: usize },
+}
+```
+
+  `Reason` gains, before `Test`:
+
+```rust
+    /// The diff changed production code of `package` in a way the body rule does not
+    /// hold, for `cause`. The mutant is in that package or one that depends on it, or a
+    /// test of those packages executed it at the map. `package` is the directory from the
+    /// tree root, `.` for the root.
+    Package { package: String, cause: Cause },
+    /// The diff changed test-only code of the test target whose crate root is `source` in
+    /// `package`, for `cause`. A test of that target executed the mutant at the map, or
+    /// the mutant is a `none`-plan mutant of that crate.
+    Target {
+        package: String,
+        source: String,
+        cause: Cause,
+    },
+```
+
+  `FullInput` gains:
+
+```rust
+    /// A changed file that is not a build input, and that no crate root of a workspace
+    /// member reaches: a file that is not Rust, a `.rs` fixture, or a file of a package
+    /// outside the workspace. A test can build its path at run time.
+    UnreachedFile { file: String },
+    /// The diff's base side is not the map's tree at `line` of `file`: a line whose hash
+    /// differs, or a file the trees index that the map does not name (`line` 0). The diff
+    /// must start at the tree the map was collected on.
+    BaseDiffers { file: String, line: usize },
+```
+
+  INTENT: `Cause::kind` returns the serialized `kind`. `Reason::kind` and `FullInput::kind` gain
+  their arms. `Reason::rendered` is test code, so its arms are verbatim:
+  `Reason::Package { package, cause } => format!("package {package} {}", cause.kind()),` and
+  `Reason::Target { package, source, cause } => format!("target {package} {source} {}", cause.kind()),`.
+  Every `match` on `Reason` or `FullInput` follows, `src/list.rs` included if it has one. Each new
+  item that nothing calls yet carries the bridge allow, naming the task that first uses it.
+
+- [ ] **Step 8: run and commit.** Expected: `each_line_sits_in_one_place` passes, and
+  `cargo nextest run --all-features -E 'test(/scope::tree::test::/)'` runs 5 tests and passes.
+  Then `cargo fmt --all --check`, `cargo clippy --all-targets --all-features -- -D warnings`, and
+  `cargo nextest run --all-features -E 'test(/scope::/)'`, all clean.
+
+```
+git add src/scope/rules.rs
+git commit -m 'Place each changed line: no token, test-only, a body, an item in a body, or outside' -- src/scope/tree.rs src/scope/test_util.rs src/scope/mod.rs src/scope/rules.rs src/schemata/mod.rs
+```
+
+  Add `src/list.rs` to the paths if Step 7 changed it.
+
+---
+
+## Task 25: the resolver (Batch M)
+
+**Files:** modify `src/scope/rules.rs`, `src/scope/test_util.rs`, `src/scope/mod.rs`.
+
+- [ ] **Step 1: three test helpers in `src/scope/test_util.rs`**, after `unified`. Test code,
+  verbatim. Task 26's selection tests use them too:
 
 ```rust
 /// The head of `base` with `from` replaced once by `to`. A `from` that `base` does not
@@ -4791,17 +5249,403 @@ pub(crate) fn edited(base: &str, from: &str, to: &str) -> String {
 
 /// Owned files as the selection helpers take them.
 pub(crate) fn as_refs<'f>(files: &'f [(&'f str, String)]) -> Vec<(&'f str, &'f str)> {
-    files.iter().map(|(path, text)| (*path, text.as_str())).collect()
+    files
+        .iter()
+        .map(|(path, text)| (*path, text.as_str()))
+        .collect()
+}
+
+/// The change from the files `base` to the files `head`: every path either one names,
+/// diffed as `git diff` writes it.
+pub(crate) fn diff_of(base: &[(&str, &str)], head: &[(&str, &str)]) -> Changes {
+    let text_of = |files: &[(&str, &str)], path: &str| {
+        files
+            .iter()
+            .find(|(p, _)| *p == path)
+            .map_or("", |(_, text)| *text)
+            .to_owned()
+    };
+    let paths = base
+        .iter()
+        .chain(head)
+        .map(|(path, _)| *path)
+        .collect::<BTreeSet<_>>();
+    let diff = paths
+        .iter()
+        .map(|path| unified(path, &text_of(base, path), &text_of(head, path)))
+        .collect::<String>();
+    Changes::parse(&diff).unwrap()
 }
 ```
 
-- [ ] **Step 3: the selection tests, in `src/scope/select.rs`'s `mod test`.** Import `as_refs` and
-  `edited` from `test_util`. Add `selected_at` beside `selected`, and rewrite `selected` to call
-  it with `"src/lib.rs"`, so the two stay one helper. At this step both still build `Probed` and
-  `ForeignNames`, as `selected` does at `abf4e31`. Step 9 changes their `resolve` call, and Task 25
-  shows the final body.
+- [ ] **Step 2: the resolution tests, at the end of `src/scope/rules.rs`.** Verbatim:
 
 ```rust
+#[cfg(test)]
+mod test {
+    use std::collections::BTreeSet;
+
+    use camino::Utf8PathBuf;
+    use indoc::indoc;
+
+    use super::*;
+    use crate::scope::test_util::{as_refs, diff_of, edited, set, tree};
+
+    /// The marks of the change from the files `base` to the files `head`, rendered.
+    fn marked(
+        base: &[(&str, &str)],
+        head: &[(&str, &str)],
+        packages: &Packages,
+    ) -> BTreeSet<String> {
+        resolve(&tree(base), &tree(head), &diff_of(base, head), packages).marked()
+    }
+
+    #[test]
+    fn a_changed_line_marks_its_function_its_package_or_its_test_targets() {
+        let lib = indoc! {"
+            macro_rules! twice {
+                ($e:expr) => {
+                    $e * 2
+                };
+            }
+            pub fn f(n: u32) -> u32 {
+                let m = n + 1;
+                twice!(m)
+            }
+            pub const fn k(n: u32) -> u32 {
+                n + 3
+            }
+            // a note
+            pub fn h() -> u32 {
+                2
+            }
+            #[cfg(test)]
+            mod tests {
+                #[test]
+                fn t() {
+                    assert_eq!(super::h(), 2);
+                }
+            }
+        "};
+        let build = "fn main() {\n    let _ = 1;\n}\n";
+        let common = "pub fn setup() -> u32 {\n    7\n}\n";
+        let a = "mod common;\n#[test]\nfn a() {\n    assert_eq!(common::setup(), 7);\n}\n";
+        let b = "mod common;\n#[test]\nfn b() {\n    assert_eq!(common::setup(), 7);\n}\n";
+        let base = [
+            ("src/lib.rs", lib),
+            ("build.rs", build),
+            ("tests/a.rs", a),
+            ("tests/b.rs", b),
+            ("tests/common/mod.rs", common),
+        ];
+        let rows: [(&str, &str, &str, &[&str]); 11] = [
+            (
+                "src/lib.rs",
+                "let m = n + 1;",
+                "let m = n + 2;",
+                &["body src/lib.rs: f"],
+            ),
+            // A deleted line is read at the base, and an inserted one at the head.
+            (
+                "src/lib.rs",
+                "    let m = n + 1;\n",
+                "",
+                &["body src/lib.rs: f"],
+            ),
+            (
+                "src/lib.rs",
+                "    let m = n + 1;\n",
+                "    let m = n + 1;\n    let _ = m;\n",
+                &["body src/lib.rs: f"],
+            ),
+            (
+                "src/lib.rs",
+                "twice!(m)",
+                "twice!(m + 0)",
+                &["package . item_in_body"],
+            ),
+            // Code that runs when a crate builds is not run by a test coverage sees.
+            ("src/lib.rs", "n + 3", "n + 4", &["package . compile_time"]),
+            ("build.rs", "= 1", "= 2", &["package . compile_time"]),
+            (
+                "src/lib.rs",
+                "pub fn h() -> u32 {",
+                "pub fn h() -> u64 {",
+                &["package . outside_body"],
+            ),
+            (
+                "src/lib.rs",
+                "$e * 2",
+                "$e * 3",
+                &["package . outside_body"],
+            ),
+            ("src/lib.rs", "// a note", "// another note", &[]),
+            // Test-only code marks each test target that compiles it.
+            (
+                "src/lib.rs",
+                "super::h(), 2",
+                "super::h(), 3",
+                &["target . src/lib.rs test_only"],
+            ),
+            (
+                "tests/common/mod.rs",
+                "    7\n",
+                "    8\n",
+                &[
+                    "target . tests/a.rs test_only",
+                    "target . tests/b.rs test_only",
+                ],
+            ),
+        ];
+        for (file, from, to, expected) in rows {
+            let head = base.map(|(path, text)| {
+                let text = if path == file {
+                    edited(text, from, to)
+                } else {
+                    text.to_owned()
+                };
+                (path, text)
+            });
+            assert_eq!(
+                marked(&base, &as_refs(&head), &Packages::default()),
+                expected
+                    .iter()
+                    .map(|m| (*m).to_owned())
+                    .collect::<BTreeSet<_>>(),
+                "{file}: {from}"
+            );
+        }
+        // A package whose code runs when another package builds.
+        let compile_time = Packages {
+            compile_time: BTreeSet::from([Utf8PathBuf::new()]),
+            ..Packages::default()
+        };
+        let head = [("src/lib.rs", edited(lib, "n + 1", "n + 2"))];
+        assert_eq!(
+            marked(&base[..1], &as_refs(&head), &compile_time),
+            set(["package . compile_time"])
+        );
+        // A renamed file runs the packages of both its paths. Without that, a rename that
+        // only inserts lines would lose the old test target's kills.
+        let renamed = indoc! {"
+            diff --git a/tests/old.rs b/tests/new.rs
+            similarity index 80%
+            rename from tests/old.rs
+            rename to tests/new.rs
+            --- a/tests/old.rs
+            +++ b/tests/new.rs
+            @@ -3,0 +4 @@ fn o() {
+            +    assert!(!false);
+        "};
+        let old = "#[test]\nfn o() {\n    assert!(true);\n}\n";
+        let new = "#[test]\nfn o() {\n    assert!(true);\n    assert!(!false);\n}\n";
+        let resolution = resolve(
+            &tree(&[("src/lib.rs", lib), ("tests/old.rs", old)]),
+            &tree(&[("src/lib.rs", lib), ("tests/new.rs", new)]),
+            &Changes::parse(renamed).unwrap(),
+            &Packages::default(),
+        );
+        assert_eq!(resolution.marked(), set(["package . renamed_file"]));
+    }
+
+    #[test]
+    fn the_map_s_concurrency_verdict_holds_only_for_edits_inside_production_function_bodies() {
+        let lib = indoc! {r#"
+            pub fn a() -> u32 {
+                11
+            }
+            #[cfg(any(test, feature = "testing"))]
+            pub mod testing {
+                pub fn seed() -> u32 {
+                    3
+                }
+            }
+            #[cfg(test)]
+            mod tests {
+                #[test]
+                fn t() {
+                    assert_eq!(super::a(), 11);
+                }
+            }
+        "#};
+        let holds = |from: &str, to: &str| {
+            let base = [("src/lib.rs", lib)];
+            let head = [("src/lib.rs", edited(lib, from, to))];
+            let head = as_refs(&head);
+            verdict_holds(&resolve(
+                &tree(&base),
+                &tree(&head),
+                &diff_of(&base, &head),
+                &Packages::default(),
+            ))
+        };
+        assert!(holds("    11\n", "    12\n"));
+        // A shared helper under `cfg(any(test, …))` is production code to the selection,
+        // and test support to the verdict.
+        assert!(!holds("        3\n", "        4\n"));
+        // A test added or changed may interfere with its copies.
+        assert!(!holds(
+            "    #[test]\n    fn t() {",
+            "    #[test]\n    fn t2() {}\n    #[test]\n    fn t() {"
+        ));
+        assert!(!holds("super::a(), 11", "super::a(), 12"));
+        assert!(!holds("pub fn a() -> u32 {", "pub fn a() -> u64 {"));
+    }
+}
+```
+
+  Run: `cargo nextest run --all-features -E 'test(/scope::rules::test::/)'`. Expected count 2.
+  RED at `557b6e2` (design Measured 26): they do not compile, with E0425 for `resolve` and
+  `verdict_holds`. After Task 24 the types exist. Add `resolve` returning
+  `Resolution::Marked(Vec::new())` and `verdict_holds` returning `true` as stubs, with Step 3's
+  renderers. Then watch the first test fail at its first row, `left: {}`,
+  `right: {"body src/lib.rs: f"}`, and the verdict test fail at its second assertion, the
+  `cfg(any(test, …))` one. Both failures are predicted.
+
+- [ ] **Step 3: the test renderers, in `src/scope/rules.rs`.** Test code, verbatim:
+
+```rust
+#[cfg(test)]
+impl Mark {
+    /// The mark as `body <file>: <path>`, `package <dir> <cause kind>` or
+    /// `target <dir> <source> <cause kind>`, with `.` for the root package.
+    fn rendered(&self) -> String {
+        match self {
+            Mark::Body { file, path, .. } => format!("body {file}: {path}"),
+            Mark::Package { package_dir, cause } => {
+                format!("package {} {}", super::display_dir(package_dir), cause.kind())
+            }
+            Mark::Target {
+                package_dir,
+                source,
+                cause,
+            } => format!(
+                "target {} {source} {}",
+                super::display_dir(package_dir),
+                cause.kind()
+            ),
+        }
+    }
+}
+
+#[cfg(test)]
+impl Resolution {
+    /// Each mark, rendered, or none when an input is unresolved.
+    pub(crate) fn marked(&self) -> BTreeSet<String> {
+        match self {
+            Resolution::Marked(marks) => marks.iter().map(Mark::rendered).collect(),
+            Resolution::Unresolved(_) => BTreeSet::new(),
+        }
+    }
+}
+```
+
+  INTENT: `display_dir`, in `src/scope/mod.rs`, private to `scope`, is the one place the root
+  package's empty directory becomes `.`. Task 26's `Reason::Package` and `Reason::Target` store
+  its result.
+
+- [ ] **Step 4: `resolve`.** In `src/scope/rules.rs`:
+
+```rust
+/// Resolve every changed line to marks.
+///
+/// Each line is read in the tree of its side: a deleted base line at the base, and an
+/// inserted head line at the head. A build input, a file no crate root reaches, or a
+/// `.rs` patch with no hunks is an input no rule resolves, and the first one stops the
+/// resolution. A line that holds no token marks nothing. A line of test-only code marks
+/// each test target that compiles it. A line wholly inside the body of a production
+/// function that runs only when a test runs it marks that function. Any other line marks
+/// its package (design, Part 2).
+pub(crate) fn resolve(
+    base: &Tree,
+    head: &Tree,
+    changes: &Changes,
+    packages: &Packages,
+) -> Resolution
+```
+
+  INTENT. `macros` is the union of both trees' `macro_names`. For each changed file, in diff
+  order:
+  1. Its path or its base path is a build input, by `literals::is_build_input`: `BuildInput`.
+  2. Its path is not `.rs`: `UnreachedFile`.
+  3. `whole_file` is set: `BaseText`, as today.
+  4. A `base_path` that differs from `path` is a rename. For each side, each root of that side's
+     tree that reaches that side's path gives a `Package` mark with `Cause::RenamedFile`. When
+     neither side's path is reached, `UnreachedFile`. Read no line of a renamed file: the
+     package rule already covers both sides.
+  5. Each line of `base_lines` is placed at the base, at the base path. Each line of `head_lines`
+     is placed at the head. `place` gives `None`: `UnreachedFile`. `NoToken`: nothing.
+     `TestOnly`: a `Target` mark with `Cause::TestOnly` for each root of `roots_of(file)` on
+     that side that is not a build script. `source` is the root's path relative to its package
+     directory. `InBodyItem`: a `Package` mark with `Cause::ItemInBody` for each root's package.
+     `OutsideBody`: the same with `Cause::OutsideBody`.
+  6. `Body(f)` takes the package rule with `Cause::CompileTime` when `f.const_fn`, when a root
+     that reaches the file is a build script, or when a root's package is in
+     `packages.compile_time`. Otherwise, on the base side, it is a `Body` mark on `f`. On the head
+     side, `f` maps to its base function through the diff: `changes.base_line(path, b)`, where
+     `b` is the line before `f.body`'s first line, gives the base line that opens the base
+     function's body. The base function whose `body` starts on the line after it, with `f`'s
+     path, gets the `Body` mark. No such function, or a `None` base line, gives a `Package` mark
+     with `Cause::UnknownFunction` and `item` as `<file>: <path>`.
+  7. A `.rs` file with an entry in `includers`, in either tree, also gives a `Package` mark with
+     `Cause::IncludedFile` for each includer's package, at its first changed line.
+
+  Keep one `Package` mark per package and one `Target` mark per target, each with its first
+  cause, and one `Body` mark per function, with its first line. A `Body` mark's `lines` are the
+  base function's `lines`, and `support` is its `support`.
+
+- [ ] **Step 5: `verdict_holds`.** In `src/scope/rules.rs`:
+
+```rust
+/// Whether the map's verdict on tests run at once holds for this change: every mark is a
+/// body edit of production code that is not test support. A change to a test, to a test
+/// helper, or outside a body may change what the tests share, and the map's run never ran
+/// that alongside its copies.
+pub(crate) fn verdict_holds(resolution: &Resolution) -> bool
+```
+
+  INTENT: `Marked`, with every mark a `Body` whose `support` is false. `Unresolved` is false.
+  A change of comments alone has no marks, and holds. `resolve` and `verdict_holds` carry the
+  bridge allow until Task 26 calls them.
+
+- [ ] **Step 6: run and commit.** Expected: both tests pass, and the count is 2. Then fmt,
+  clippy, and `cargo nextest run --all-features -E 'test(/scope::/)'`, all clean.
+
+```
+git commit -m 'Resolve each changed line to its function, its test targets or its package' -- src/scope/rules.rs src/scope/test_util.rs src/scope/mod.rs
+```
+
+---
+
+## Task 26: the selection, the base check, and the switch (Batch N)
+
+**Files:** modify `src/scope/select.rs`, `src/scope/mod.rs`, `src/schemata/mod.rs`, `src/list.rs`
+if it renders a reason, `tests/main.rs`.
+
+- [ ] **Step 1: the selection tests, in `src/scope/select.rs`'s `mod test`.** Change its
+  `test_util` import to `use crate::scope::test_util::{as_refs, diff_of, edited, tree};`. Delete
+  `selected`, `mutants_with_equal_descriptions_bind_to_their_own_plans_by_position` and
+  `a_map_that_names_no_file_selects_every_candidate`, which the block below replaces. Add the block
+  at the end of the module, verbatim. `selected_at` resolves with the resolver the tree has today,
+  as `selected` did. Step 3 changes that one call:
+
+```rust
+    /// Select among `candidates`, as (line, column, description) in `src/lib.rs` at the
+    /// head, for the change from `base` to `head`, against `map`.
+    fn selected(
+        map: &CoverageMap,
+        base: &[(&str, &str)],
+        head: &[(&str, &str)],
+        packages: &Packages,
+        candidates: &[(usize, usize, &str)],
+    ) -> Selection {
+        let candidates = candidates
+            .iter()
+            .map(|(line, column, description)| ("src/lib.rs", *line, *column, *description))
+            .collect_vec();
+        selected_at(map, base, head, packages, &candidates)
+    }
+
     /// Select among `candidates`, as (file, line, column, description) at the head, for
     /// the change from `base` to `head`, against `map`.
     fn selected_at(
@@ -4813,19 +5657,7 @@ pub(crate) fn as_refs<'f>(files: &'f [(&'f str, String)]) -> Vec<(&'f str, &'f s
     ) -> Selection {
         let base_tree = tree(base);
         let head_tree = tree(head);
-        let paths: BTreeSet<&str> = base.iter().chain(head).map(|(path, _)| *path).collect();
-        let text = |files: &[(&str, &str)], path: &str| {
-            files
-                .iter()
-                .find(|(p, _)| *p == path)
-                .map_or("", |(_, t)| *t)
-                .to_owned()
-        };
-        let diff: String = paths
-            .iter()
-            .map(|path| unified(path, &text(base, path), &text(head, path)))
-            .collect();
-        let changes = Changes::parse(&diff).unwrap();
+        let changes = diff_of(base, head);
         let probed = Probed {
             macro_at_invocation: false,
             macro_at_definition: false,
@@ -4854,12 +5686,7 @@ pub(crate) fn as_refs<'f>(files: &'f [(&'f str, String)]) -> Vec<(&'f str, &'f s
             packages,
         )
     }
-```
 
-  The five tests of the adversarial shapes. Each asserts that the mutants at stake are selected,
-  with a `package` reason or a full input:
-
-```rust
     /// The shapes the adversarial review of 2026-12-03 demonstrated, each a change outside
     /// every function body that marked nothing. `src/lib.rs` is `AT_MAP` followed by more
     /// items, so `t0` and `t1` still execute `a`, `b` and `c`.
@@ -5088,7 +5915,12 @@ pub(crate) fn as_refs<'f>(files: &'f [(&'f str, String)]) -> Vec<(&'f str, &'f s
         "#};
         let cases = [
             ("fixtures/a.json", "{}\n", "{\"a\": 1}\n", "unreached_file"),
-            ("apps/core/data/b.json", "{}\n", "{\"b\": 1}\n", "unreached_file"),
+            (
+                "apps/core/data/b.json",
+                "{}\n",
+                "{\"b\": 1}\n",
+                "unreached_file",
+            ),
             // A package outside the workspace: no root of the trees reaches its file.
             (
                 "deep/src/imp.rs",
@@ -5111,8 +5943,7 @@ pub(crate) fn as_refs<'f>(files: &'f [(&'f str, String)]) -> Vec<(&'f str, &'f s
     }
 
     #[test]
-    fn a_change_outside_a_body_selects_its_package_its_dependents_and_what_their_tests_executed()
-     {
+    fn a_change_outside_a_body_selects_its_package_its_dependents_and_what_their_tests_executed() {
         let util = "pub fn u(n: u32) -> u32 {\n    n + 7\n}\n";
         let other = "pub fn o(n: u32) -> u32 {\n    n + 9\n}\n";
         let mut map = at_map_mutants();
@@ -5238,11 +6069,7 @@ pub(crate) fn as_refs<'f>(files: &'f [(&'f str, String)]) -> Vec<(&'f str, &'f s
             [package.clone(), package.clone(), package]
         );
     }
-```
 
-  Three existing tests change. Replace each whole body:
-
-```rust
     #[test]
     fn mutants_with_equal_descriptions_bind_to_their_own_plans_by_position() {
         let leads = indoc! {"
@@ -5275,10 +6102,7 @@ pub(crate) fn as_refs<'f>(files: &'f [(&'f str, String)]) -> Vec<(&'f str, &'f s
         );
         // A comment above both shifts them down a line, and marks nothing. The change to
         // `d`'s body marks `t1`.
-        let head = format!(
-            "// a note\n{}",
-            leads.replace("    n\n", "    n + 0\n")
-        );
+        let head = format!("// a note\n{}", leads.replace("    n\n", "    n + 0\n"));
         let selection = selected(
             &map,
             &[("src/lib.rs", leads)],
@@ -5321,7 +6145,10 @@ pub(crate) fn as_refs<'f>(files: &'f [(&'f str, String)]) -> Vec<(&'f str, &'f s
             &[("src/lib.rs", base)],
             &[("src/lib.rs", &head)],
             &Packages::default(),
-            &[(2, 15, "replace + with - in c"), (3, 7, "replace - with + in c")],
+            &[
+                (2, 15, "replace + with - in c"),
+                (3, 7, "replace - with + in c"),
+            ],
         );
         assert_eq!(
             selection.rendered(),
@@ -5351,28 +6178,11 @@ pub(crate) fn as_refs<'f>(files: &'f [(&'f str, String)]) -> Vec<(&'f str, &'f s
         // The map names no file, so it cannot show that the diff starts at its tree.
         assert_eq!(selection.full(), Some("base_differs"));
     }
-```
 
-  `a_none_plan_mutant_in_a_function_whose_body_changed_is_selected` replaces
-  `a_none_plan_mutant_in_a_marked_function_is_selected`, whose change was a signature. It pins
-  behaviour the tree already has, so it passes at once (both rewrites passed at `abf4e31` on
-  2026-12-03): break the `unreached` arm in
-  `Selector::reason` by hand, watch it fail, and restore it with an edit. `mutants_with_equal_…`
-  passes at once too: it now shifts by a comment, because a new function above would take the
-  package rule.
-
-  Run: `cargo nextest run --all-features -E 'test(/scope::select::test::/)'`. Expected: the five
-  new tests fail with the `left` values of design Measured 22. `a_map_that_names_no_file_…`
-  fails with `left: Some("lagged_span")`, `right: Some("base_differs")`.
-
-- [ ] **Step 3a: the second decision's selection tests, in the same `mod test`.** Import
-  `selected_at` is already there. Each is verbatim:
-
-```rust
     /// The adversarial review's HIGH 1 of `d013e25`. Between the map's tree and the
-    /// branch's base, `g` came to call `W::len` and `t1` came to rely on it. Read from the
-    /// branch's base, `len`'s edit reached no test. Read from the map's tree, `g`'s edit
-    /// reaches `t1`. A diff from any other base runs every mutant.
+    /// branch's base, `g` came to call `W::len`. Read from the branch's base, `len`'s edit
+    /// reached no test. Read from the map's tree, `g`'s edit reaches `t1`. A diff from any
+    /// other base runs every mutant.
     #[test]
     fn the_diff_starts_at_the_map_s_tree_and_any_other_base_runs_every_mutant() {
         let at_map = indoc! {"
@@ -5395,16 +6205,16 @@ pub(crate) fn as_refs<'f>(files: &'f [(&'f str, String)]) -> Vec<(&'f str, &'f s
                 }
             }
         "};
-        let at_base = edited(
-            &edited(at_map, "let y = x;", "let y = W(x).len();"),
-            "assert_eq!(g(3), 6);",
-            "assert_eq!(g(3) % 4, 0);",
-        );
+        let at_base = edited(at_map, "let y = x;", "let y = W(x).len() - 1;");
         let at_head = edited(&at_base, "self.0 + 1", "self.0 - 1");
         let mutant = (9, 7, "replace * with + in g");
         let map = map_of(
             at_map,
-            &[("W::len", 3, 5, &[]), ("g", 7, 10, &[1]), ("tests::t1", 14, 17, &[1])],
+            &[
+                ("W::len", 3, 5, &[]),
+                ("g", 7, 10, &[1]),
+                ("tests::t1", 15, 17, &[1]),
+            ],
             &[(mutant.0, mutant.1, mutant.2, &[1])],
         );
         let from_map = selected(
@@ -5414,12 +6224,9 @@ pub(crate) fn as_refs<'f>(files: &'f [(&'f str, String)]) -> Vec<(&'f str, &'f s
             &Packages::default(),
             &[mutant],
         );
-        let reasons = from_map.rendered();
-        assert!(
-            reasons[0]
-                .as_deref()
-                .is_some_and(|reason| reason.starts_with("test p::tests::t1 ")),
-            "{reasons:?}"
+        assert_eq!(
+            from_map.rendered(),
+            [Some("test p::tests::t1 src/lib.rs: g".to_owned())]
         );
         let from_base = selected(
             &map,
@@ -5431,12 +6238,12 @@ pub(crate) fn as_refs<'f>(files: &'f [(&'f str, String)]) -> Vec<(&'f str, &'f s
         assert_eq!(from_base.full(), Some("base_differs"));
     }
 
-    /// A test added only adds a test that can fail, so it selects nothing. A test removed
-    /// or ignored selects what it executed. A private `use` reaches its module. A test-only
-    /// change that can reach past its own item selects what its target's tests executed,
-    /// with the crate's `none`-plan mutants, and never takes the package rule.
+    /// Any change in test-only code takes the target rule: the mutants whose plans hold a
+    /// test of its own target, an `all` plan in a selection that holds one, and, for a
+    /// library's own unit tests, the crate's `none`-plan mutants. Another target's tests,
+    /// and the mutants only they executed, are left out.
     #[test]
-    fn a_test_change_selects_what_it_can_reach_and_never_its_package() {
+    fn a_test_only_change_selects_what_its_own_target_s_tests_executed() {
         let lib = indoc! {"
             pub fn a(n: u32) -> u32 {
                 n + 1
@@ -5446,6 +6253,9 @@ pub(crate) fn as_refs<'f>(files: &'f [(&'f str, String)]) -> Vec<(&'f str, &'f s
             }
             pub fn c(n: u32) -> u32 {
                 n - 3
+            }
+            pub fn d(n: u32) -> u32 {
+                n / 5
             }
             #[cfg(test)]
             mod tests {
@@ -5460,10 +6270,12 @@ pub(crate) fn as_refs<'f>(files: &'f [(&'f str, String)]) -> Vec<(&'f str, &'f s
                 }
             }
         "};
+        let it = "#[test]\nfn it() {\n    assert_eq!(p::d(10), 2);\n}\n";
         let candidates = [
             (2, 7, "replace + with - in a"),
             (5, 7, "replace * with + in b"),
             (8, 7, "replace - with + in c"),
+            (11, 7, "replace / with * in d"),
         ];
         let mut map = map_of(
             lib,
@@ -5471,62 +6283,100 @@ pub(crate) fn as_refs<'f>(files: &'f [(&'f str, String)]) -> Vec<(&'f str, &'f s
                 ("a", 1, 3, &[0]),
                 ("b", 4, 6, &[1]),
                 ("c", 7, 9, &[]),
-                ("tests::t0", 13, 16, &[0]),
-                ("tests::t1", 17, 20, &[1]),
+                ("d", 10, 12, &[]),
+                ("tests::t0", 17, 19, &[0]),
+                ("tests::t1", 21, 23, &[1]),
             ],
             &[
                 (candidates[0].0, candidates[0].1, candidates[0].2, &[0]),
-                (candidates[1].0, candidates[1].1, candidates[1].2, &[1]),
+                (candidates[1].0, candidates[1].1, candidates[1].2, &[]),
                 (candidates[2].0, candidates[2].1, candidates[2].2, &[]),
+                (candidates[3].0, candidates[3].1, candidates[3].2, &[0]),
             ],
         );
+        // `t0` and `t1` are the library's own unit tests. Only `tests/it.rs` executed `d`.
+        for test in &mut map.selections[0].tests {
+            test.package_dir = Some(String::new());
+        }
+        map.selections.push(MapSelection {
+            key: vec![
+                "cargo".to_owned(),
+                "test".to_owned(),
+                "--test=it".to_owned(),
+            ],
+            complete: true,
+            tests: vec![MapTest {
+                package_dir: Some(String::new()),
+                target: "it".to_owned(),
+                source: Some("tests/it.rs".to_owned()),
+                name: Some("it".to_owned()),
+                seconds: 0.1,
+                result: Isolated::Passed,
+            }],
+            functions: Vec::new(),
+        });
+        map.mutants[1].plan = MapPlan::All;
         map.mutants[2].plan = MapPlan::None;
-        let t1_body = "        assert_eq!(b(2), 4);\n    }\n";
-        let in_tests = |item: &str| edited(lib, "    use super::*;\n", &format!("    use super::*;\n{item}"));
-        let target = Some("target . src/lib.rs outside_body".to_owned());
-        let t0 = Some("test p::tests::t0 src/lib.rs: tests::t0".to_owned());
-        let t1 = Some("test p::tests::t1 src/lib.rs: tests::t1".to_owned());
+        map.mutants[3].selection = Some(1);
+        map.files.insert(
+            "tests/it.rs".to_owned(),
+            MappedFile {
+                lines: line_hashes(it),
+            },
+        );
+        let in_lib = Some("target . src/lib.rs test_only".to_owned());
+        let in_it = Some("target . tests/it.rs test_only".to_owned());
         let rows = [
             (
                 "a test added",
-                edited(
-                    lib,
-                    t1_body,
-                    &format!("{t1_body}    #[test]\n    fn t2() {{\n        assert_eq!(a(b(1)), 3);\n    }}\n"),
-                ),
-                [None, None, None],
+                "src/lib.rs",
+                "        assert_eq!(b(2), 4);\n    }\n",
+                "        assert_eq!(b(2), 4);\n    }\n    #[test]\n    fn t2() {\n        assert_eq!(a(b(1)), 3);\n    }\n",
+                [in_lib.clone(), in_lib.clone(), in_lib.clone(), None],
             ),
             (
-                "a helper added whose name the tests already use",
-                in_tests("    fn a(n: u32) -> u32 {\n        n + 1\n    }\n"),
-                [target.clone(), target.clone(), target.clone()],
+                "a test's body edited",
+                "src/lib.rs",
+                "assert_eq!(b(2), 4);",
+                "assert_eq!(b(3), 6);",
+                [in_lib.clone(), in_lib.clone(), in_lib.clone(), None],
             ),
             (
                 "a test removed",
-                edited(lib, &format!("    #[test]\n    fn t1() {{\n{t1_body}"), ""),
-                [None, t1.clone(), None],
-            ),
-            (
-                "a test ignored",
-                edited(lib, "    fn t1() {", "    #[ignore]\n    fn t1() {"),
-                [None, t1.clone(), None],
+                "src/lib.rs",
+                "    #[test]\n    fn t0() {\n        assert_eq!(a(1), 2);\n    }\n",
+                "",
+                [in_lib.clone(), in_lib.clone(), in_lib.clone(), None],
             ),
             (
                 "an import added to the tests' module",
-                in_tests("    use std::cmp::max;\n"),
-                [t0, t1, None],
+                "src/lib.rs",
+                "    use super::*;\n",
+                "    use super::*;\n    use std::cmp::max;\n",
+                [in_lib.clone(), in_lib.clone(), in_lib, None],
             ),
             (
-                "an item macro added to the tests' module",
-                in_tests("    thread_local! {\n        static SEEN: u32 = 0;\n    }\n"),
-                [target.clone(), target.clone(), target],
+                "a change in another test target",
+                "tests/it.rs",
+                "p::d(10), 2",
+                "p::d(15), 3",
+                [None, None, None, in_it],
             ),
         ];
-        for (row, head, expected) in rows {
+        for (row, file, from, to, expected) in rows {
+            let base = [("src/lib.rs", lib), ("tests/it.rs", it)];
+            let head = base.map(|(path, text)| {
+                let text = if path == file {
+                    edited(text, from, to)
+                } else {
+                    text.to_owned()
+                };
+                (path, text)
+            });
             let selection = selected(
                 &map,
-                &[("src/lib.rs", lib)],
-                &[("src/lib.rs", &head)],
+                &base,
+                &as_refs(&head),
                 &Packages::default(),
                 &candidates,
             );
@@ -5563,7 +6413,9 @@ pub(crate) fn as_refs<'f>(files: &'f [(&'f str, String)]) -> Vec<(&'f str, &'f s
         let selection = selected_at(
             &map,
             &as_refs(&files(util)),
-            &as_refs(&files(&format!("{util}pub trait Tag {{}}\nimpl Tag for u8 {{}}\n"))),
+            &as_refs(&files(&format!(
+                "{util}pub trait Tag {{}}\nimpl Tag for u8 {{}}\n"
+            ))),
             &Packages::default(),
             &[
                 ("src/lib.rs", A.0, A.1, A.2),
@@ -5580,7 +6432,8 @@ pub(crate) fn as_refs<'f>(files: &'f [(&'f str, String)]) -> Vec<(&'f str, &'f s
     #[test]
     fn a_file_another_crate_includes_as_data_selects_that_crate_s_package() {
         let other = "pub fn o(n: u32) -> u32 {\n    n + 9\n}\n";
-        let lib = format!("{AT_MAP}pub const OTHER: &str = include_str!(\"../other/src/lib.rs\");\n");
+        let lib =
+            format!("{AT_MAP}pub const OTHER: &str = include_str!(\"../other/src/lib.rs\");\n");
         let mut map = map_of(
             &lib,
             AT_MAP_FUNCTIONS,
@@ -5625,276 +6478,265 @@ pub(crate) fn as_refs<'f>(files: &'f [(&'f str, String)]) -> Vec<(&'f str, &'f s
     }
 ```
 
-  Run: `cargo nextest run --all-features -E 'test(/scope::select::test::(the_diff_starts|a_test_change|a_package_mark_reaches|a_file_another_crate)/)'`.
-  Expected count 4. Expected REDs at the design commit, before Steps 6 to 10:
-  `the_diff_starts_…` passes its first assertion, which is the review's control, and fails its
-  second with `left: None`. `a_test_change_…` fails at its first row with three
-  `Some("package . outside_body")`. `a_file_another_crate_…` fails with three `None`.
-  `a_package_mark_reaches_…` pins Task 24's own clauses 2 and 3, so it passes once Step 10
-  lands: then make clause 2's `None` arm false by hand, watch the first row fail, and restore it
-  with an edit.
+  Run: `cargo nextest run --all-features -E 'test(/scope::select::test::/)'`. RED at `557b6e2`:
+  design Measured 26 quotes each test's rows. Ten fail. `p3`'s row fails with three `test`
+  reasons rather than `None`. `the_diff_starts_…` passes its first assertion, which is the
+  control, and fails its second with `left: None`. Two pass, because they pin behaviour the tree
+  has: `mutants_with_equal_…` and `a_none_plan_mutant_in_a_function_whose_body_changed_…`. Step 5
+  breaks each by hand.
 
-- [ ] **Step 4: the resolution tests, in `src/scope/resolve.rs`'s `mod test`.** Import `edited`
-  from `test_util`.
+- [ ] **Step 2: delete the selection tests whose clauses this task reverses.** Each asserts a rule
+  the decisions delete:
+  `a_change_the_build_carries_to_every_test_runs_every_mutant_and_one_in_an_unrelated_package_selects_nothing`,
+  `a_marked_function_in_a_file_the_map_does_not_name_runs_every_mutant`,
+  `a_new_impl_for_a_type_the_base_has_selects_the_mutants_no_test_reached`,
+  `a_none_plan_mutant_in_a_marked_function_is_selected`,
+  `an_added_derive_selects_the_none_plan_mutants_of_the_packages_that_depend_on_its_type`,
+  `a_function_changed_both_since_the_map_and_on_the_branch_runs_every_mutant` and
+  `a_mutant_on_a_line_changed_since_the_map_is_selected`. The last two assert the bridge from C to
+  B. `the_diff_starts_…` covers what replaces it. Keep
+  `a_changed_function_selects_the_mutants_whose_plans_hold_a_test_that_executed_it`, the body
+  rule's outcome example, `a_mark_no_test_executed_runs_full_only_in_an_incomplete_selection_and_selects_an_all_plan`
+  and `a_mutant_the_map_does_not_hold_runs_every_mutant`. They pass before and after.
+
+- [ ] **Step 3: the selection.** `select` and `select_located` take `&rules::Resolution`. In the
+  test module, which imports `crate::scope::rules`, `selected_at`'s resolution becomes:
+
+```rust
+        let resolution = rules::resolve(&base_tree, &head_tree, &changes, packages);
+```
+
+  and its `probed` binding and the `ForeignNames`, `Probed` and old `resolve` imports go. `select`'s
+  doc becomes:
+
+```rust
+/// Select the candidates the change can affect.
+///
+/// The diff must start at the map's tree: a base file the map does not name, or a base
+/// line whose hash differs from the map's, runs every mutant (`base_differs`).
+///
+/// A candidate on a changed head line is `in_diff`. A candidate in a package that a
+/// production change marked, or in a package that depends on one, is `package`. So is one
+/// whose plan holds a test of those packages, or whose `all` plan is in a selection that
+/// holds one. A candidate whose plan holds a test of a marked test target, or whose `all`
+/// plan is in a selection that holds one, or a `none`-plan candidate of a marked unit-test
+/// target's crate, is `target`. A candidate whose position and description match no
+/// mutant of the map runs every mutant: an ordinal or a name alone would bind an equal
+/// mutant's plan.
+///
+/// A body mark becomes the map's records of its function: by path, or by extents that
+/// overlap its lines at the base, which are its lines at the map. None turns it into a
+/// package mark. Their tests select every mutant whose plan holds one. A body mark that
+/// reaches no test runs every mutant when its selection's coverage is incomplete, because
+/// a test coverage could not see may have executed it.
+```
+
+  INTENT, in order:
+  - `Unresolved(input)` is `Full(input)`.
+  - The base check. For each file `base.files()` gives, a file `map.files` does not name is
+    `BaseDiffers { file, line: 0 }`. Otherwise the first line whose `line_hashes` entry differs
+    from the map's, or the first line past the shorter list, is `BaseDiffers { file, line }`.
+    It runs before any mark is read.
+  - Each `Body` mark: the map's functions as `map_functions` finds them today, by path and then
+    by extent, with the mark's `lines` as its lines at the map. None gives a `Package` mark with
+    `Cause::UnknownFunction` for each root of `base.roots_of(file)`. Otherwise apply the
+    `unobserved_change` check as `reach` does today, keep the tests and selections, and keep the
+    lines for `unreached`.
+  - The `Package` marks give the set S: each marked package and every package in
+    `packages.dependents` of it. A test belongs to S when its `package_dir` is in S or is
+    `None`.
+  - Each `Target` mark: a test belongs to it when its `package_dir` and `source` match the
+    target's, or when either is `None`. The target is a unit-test target when its root is not
+    `test_only`.
+  - `reason`, per candidate, in this order. `in_diff` for a candidate on a changed head line.
+    `package` when the candidate's package, from `base.roots_of`, is in S. Then the position:
+    the candidate's line maps to the base through `changes.base_line`, and the map's mutant at
+    that position with that description is its record. None is `MutantNotInMap`. Then `package`
+    when its plan holds a test of S, or its plan is `all` in a selection that holds one. Then
+    `target` when its plan holds a test of a marked target, or is `all` in a selection that holds
+    one, or is `none` in a file a marked unit-test target's root reaches. Then the plan reasons,
+    `test`, `unplanned` and `unreached`, as today.
+  - `package` names the first marked package, by directory order, whose S reaches the candidate,
+    with that mark's cause. `target` names the first marked target, by package and source. Both
+    store `display_dir`'s form.
+  - `marked_tests` holds the tests of `Body` marks only.
+
+  `LineMap` leaves `select.rs`: the diff starts at the map's tree, so a base line is a map line.
+  `Reason::Test` loses its `because` field, and `Because`, `Via::Displaced` and `Reached::viable`
+  lose their last producer. Every item this step leaves dead carries the bridge allow. Do not
+  delete it here: Task 27 does.
+
+- [ ] **Step 4: the switch in `scope_mutants`.** In `src/scope/mod.rs`:
+  - `Trees::read` parses every workspace member's crates, not only those that hold a file the map
+    names and their dependencies. A change in an unrelated member then sits in its own package,
+    whose rule selects nothing outside it and its dependents (design, Part 2, The trees).
+  - `scope_mutants` calls `rules::resolve(&trees.base, &trees.head, &changes, &packages)` and
+    passes the result to `select_located`.
+  - `ScopeRecord::tests_changed` becomes:
+
+```rust
+    /// Every mark is a body edit of production code that is not test support, so the
+    /// map's verdict on tests run at once holds (`rules::verdict_holds`).
+    pub verdict_holds: bool,
+```
+
+  `scope_mutants` sets it from `rules::verdict_holds`, and a full selection sets it to `false`.
+  `map_verdict` in `src/schemata/mod.rs` reads `.filter(|scope| scope.verdict_holds)`. The
+  record literal in `a_scoped_report_counts_the_commands_run_to_prove_a_killer` changes its
+  `tests_changed: true` line to `verdict_holds: false`. The verdict test there becomes, verbatim:
 
 ```rust
     #[test]
-    fn a_changed_line_marks_what_its_item_can_reach() {
-        let base = indoc! {"
-            macro_rules! twice {
-                ($e:expr) => {
-                    $e * 2
-                };
-            }
-            pub fn f(n: u32) -> u32 {
-                use std::cmp::max;
-                let m = max(n + 1, 1);
-                assert!(m > 0);
-                twice!(m)
-            }
-            pub const fn k(n: u32) -> u32 {
-                n + 3
-            }
-            pub struct Outer;
-            pub fn g() -> u32 {
-                struct L;
-                impl Default for L {
-                    fn default() -> L {
-                        L
-                    }
-                }
-                impl Outer {
-                    fn seven() -> u32 {
-                        7
-                    }
-                }
-                let _ = L::default();
-                Outer::seven()
-            }
-            // a note
-            /// Two.
-            pub fn h() -> u32 {
-                2
-            }
-            pub fn i() -> u32 {
-                h() + 1
-            }
-            const HELD: fn() -> u32 = j;
-            pub fn j() -> u32 {
-                3
-            }
-            #[derive(serde::Serialize)]
-            pub struct Wire {
-                /// The count.
-                pub count: u32,
-            }
-            mod inner {
-                use std::cmp::Ordering;
-                pub fn m(n: u32) -> Ordering {
-                    n.cmp(&1)
-                }
-            }
-        "};
-        let build = "fn main() {\n    let _ = 1;\n}\n";
-        let lib_rows = [
-            ("let m = max(n + 1, 1);", "let m = max(n + 2, 1);", vec!["body src/lib.rs: f"]),
-            // An item declared in a block is visible only in that block.
-            ("use std::cmp::max;", "use std::cmp::min as max;", vec!["body src/lib.rs: f"]),
-            // A macro the tree does not define expands where it is.
-            ("assert!(m > 0);", "assert!(m >= 1);", vec!["body src/lib.rs: f"]),
-            // One the tree defines can emit an item that reaches past the function.
-            ("twice!(m)", "twice!(m + 0)", vec!["package . item_in_body"]),
-            ("n + 3", "n + 4", vec!["package . compile_time"]),
-            (
-                "            L\n",
-                "            L {}\n",
-                vec!["body src/lib.rs: g::<L as Default>::default"],
-            ),
-            // An impl of a type the block declares is reached only through that type.
-            (
-                "impl Default for L {",
-                "impl Default for L where L: Sized {",
-                vec!["body src/lib.rs: g"],
-            ),
-            // An impl of any other type is global to its crate.
-            ("impl Outer {", "impl Outer where Outer: Sized {", vec!["package . item_in_body"]),
-            // Only `i`'s body uses `h`.
-            (
-                "pub fn h() -> u32 {",
-                "pub fn h() -> u64 {",
-                vec!["body src/lib.rs: h", "body src/lib.rs: i"],
-            ),
-            // A constant outside every body uses `j`.
-            ("pub fn j() -> u32 {", "pub fn j() -> u64 {", vec!["package . outside_body"]),
-            // No macro reads `h`'s doc comment. A derive this tree does not define reads
-            // `Wire`'s.
-            ("/// Two.", "/// Three.", vec!["doc src/lib.rs:32"]),
-            ("/// The count.", "/// The total.", vec!["package . outside_body"]),
-            // A function added that no code at the base names reaches nothing.
-            (
-                "pub fn i() -> u32 {",
-                "pub fn unused() -> u32 {\n    4\n}\npub fn i() -> u32 {",
-                vec![],
-            ),
-            // One whose name the base already uses may shadow what that use resolved to.
-            (
-                "pub fn i() -> u32 {",
-                "pub fn max() -> u32 {\n    4\n}\npub fn i() -> u32 {",
-                vec!["package . outside_body"],
-            ),
-            // A private `use` reaches its module and the modules inside it.
-            (
-                "use std::cmp::Ordering;",
-                "use core::cmp::Ordering;",
-                vec!["body src/lib.rs: inner::m"],
-            ),
-            // A line that holds no token changes nothing the compiler reads.
-            ("// a note", "// another note", vec![]),
-        ];
-        for (from, to, marked) in lib_rows {
-            let head = edited(base, from, to);
-            let resolution = resolved(
-                &[("src/lib.rs", base), ("build.rs", build)],
-                &[("src/lib.rs", &head), ("build.rs", build)],
-            );
-            assert_eq!(
-                resolution.marked(),
-                marked.into_iter().map(str::to_owned).collect::<BTreeSet<_>>(),
-                "{from}"
-            );
-        }
-        // A build script's body runs when its package builds.
-        let resolution = resolved(
-            &[("src/lib.rs", base), ("build.rs", build)],
-            &[("src/lib.rs", base), ("build.rs", &edited(build, "= 1", "= 2"))],
-        );
-        assert_eq!(resolution.marked(), set(["package . compile_time"]));
-    }
-
-    #[test]
-    fn the_map_s_concurrency_verdict_holds_only_for_edits_inside_production_function_bodies() {
-        let lib = indoc! {"
-            pub fn a() -> u32 {
-                11
-            }
-            #[cfg(any(test, feature = \"testing\"))]
-            pub mod testing {
-                pub fn seed() -> u32 {
-                    3
-                }
-            }
-            #[cfg(test)]
-            mod tests {
-                const SEED: u32 = 3;
-                fn helper() -> u32 {
-                    super::a()
-                }
-                #[test]
-                fn t() {
-                    assert_eq!(helper(), SEED + 8);
-                }
-            }
-        "};
-        let it = "mod common;\n#[test]\nfn it() {\n    assert_eq!(common::setup(), 7);\n}\n";
-        let common = "pub fn setup() -> u32 {\n    7\n}\n";
-        let holds = |file: &str, from: &str, to: &str| {
-            let base = [
-                ("src/lib.rs", lib),
-                ("tests/it.rs", it),
-                ("tests/common/mod.rs", common),
-            ];
-            let head = base.map(|(path, text)| {
-                let text = if path == file {
-                    edited(text, from, to)
-                } else {
-                    text.to_owned()
-                };
-                (path, text)
-            });
-            verdict_holds(&resolved(&base, &as_refs(&head)))
+    fn a_scoped_run_takes_the_map_s_concurrent_verdict_only_when_the_verdict_holds() {
+        let mut map = CoverageMap::empty();
+        map.concurrent_baseline_passed = Some(true);
+        map.test_jobs = 4;
+        let record = |verdict_holds: bool| ScopeRecord {
+            map: "coverage.json".into(),
+            full_input: None,
+            reasons: HashMap::new(),
+            method_callers: None,
+            base: Some(map.clone()),
+            at_map: HashMap::new(),
+            marked_tests: BTreeSet::new(),
+            verdict_holds,
         };
-        assert!(holds("src/lib.rs", "    11\n", "    12\n"));
-        // A shared helper under `cfg(any(test, …))` is production code to the selection,
-        // and test support to the verdict.
-        assert!(!holds("src/lib.rs", "        3\n", "        4\n"));
-        // A test added selects nothing, and may still interfere with its copies.
-        assert!(!holds(
-            "src/lib.rs",
-            "    #[test]\n    fn t() {",
-            "    #[test]\n    fn t2() {\n        assert_eq!(helper(), 11);\n    }\n    #[test]\n    fn t() {",
-        ));
-        // A test, a test helper, a test's constant, a helper in a `tests` directory and a
-        // signature each change what the map's run ran at once.
-        assert!(!holds("src/lib.rs", "SEED + 8", "SEED + 9"));
-        assert!(!holds("src/lib.rs", "super::a()", "super::a() + 0"));
-        assert!(!holds("src/lib.rs", "= 3;", "= 4;"));
-        assert!(!holds("tests/common/mod.rs", "    7\n", "    8\n"));
-        assert!(!holds("src/lib.rs", "pub fn a() -> u32 {", "pub fn a() -> u64 {"));
+        assert_eq!(map_verdict(Some(&record(true))), Some((true, 4)));
+        // A change outside a production function's body may make the tests interfere.
+        assert_eq!(map_verdict(Some(&record(false))), None);
+        assert_eq!(map_verdict(None), None);
     }
 ```
 
-  Run: `cargo nextest run --all-features -E 'test(/scope::resolve::test::a_changed_line_marks/)'`.
-  Expected: FAIL with `left: {"src/lib.rs: f"}`, `right: {"body src/lib.rs: f"}` (Measured 22).
-  The verdict test does not compile until Step 8 adds `verdict_holds`. Add it then as a stub that
-  returns `true`, and watch the test fail at its second assertion, the `cfg(any(test, …))` one.
+  Its RED is a compile error, E0560 for `verdict_holds`, until the field is renamed. It then pins
+  `map_verdict`'s filter: drop the `.filter` by hand, watch the second assertion fail, and restore
+  it with an edit. `method_callers` leaves `ScopeRecord` in Task 27.
 
-- [ ] **Step 4a: an item is found by its identity, in `src/scope/resolve.rs`'s `mod test`.**
-  Import `Changes` from `super::super::diff` and `tree` from `test_util`. The diff is written by
-  hand, because the shape under test is an alignment that `similar` may or may not choose:
+  The old `resolve`, `tests_changed`, `LineMap` and the modules only they use are dead now. Put the
+  bridge allow on their `mod` declarations, `mod resolve;`, `mod lines;`, `mod callers;`,
+  `mod displace;`, `mod foreign;`, `mod paths;` and `mod typename;`, and on each other item clippy
+  names.
+
+- [ ] **Step 5: break the two tests that passed at once.** In `Selector`'s position lookup, match
+  the map's mutant on its description alone, ignoring its span. Watch
+  `mutants_with_equal_descriptions_bind_to_their_own_plans_by_position` fail at its one
+  assertion. Restore the code with an edit. In `reason`, make the `unreached` arm give `None`.
+  Watch `a_none_plan_mutant_in_a_function_whose_body_changed_is_selected` fail at its second row.
+  Restore the code with an edit. Record both failure lines in the batch report.
+
+- [ ] **Step 6: the integration tests in `tests/main.rs`.**
+
+  `coverage_scope_list_runs_every_mutant_on_a_proc_macro_change_in_schemata_compile_time_dependency_tree`
+  becomes
+  `coverage_scope_list_runs_a_proc_macro_s_package_and_its_dependents_in_schemata_compile_time_dependency_tree`.
+  Its `for mutant in listed { … }` loop becomes, verbatim:
 
 ```rust
-    /// The diff can align a new test's `#[test]` line with its neighbour's. The neighbour's
-    /// text is the same in both trees, so nothing of it is marked, and the new test reaches
-    /// nothing.
-    #[test]
-    fn a_line_the_diff_moves_between_items_marks_neither() {
-        let base = "#[test]
-fn t0() {
-    assert!(true);
-}
-";
-        let head = "#[test]
-fn t2() {
-    assert!(!false);
-}
-#[test]
-fn t0() {
-    assert!(true);
-}
-";
-        let diff = indoc! {"
-            diff --git a/tests/it.rs b/tests/it.rs
-            --- a/tests/it.rs
-            +++ b/tests/it.rs
-            @@ -1,2 +1,6 @@
-             #[test]
-            +fn t2() {
-            +    assert!(!false);
-            +}
-            +#[test]
-             fn t0() {
-        "};
-        let resolution = resolve(
-            &tree(&[("tests/it.rs", base)]),
-            &tree(&[("tests/it.rs", head)]),
-            &Changes::parse(diff).unwrap(),
-            &Packages::default(),
-        );
-        assert!(
-            matches!(resolution, Resolution::Marked { .. }),
-            "{resolution:?}"
-        );
-        assert_eq!(resolution.marked(), BTreeSet::new());
+    // The proc-macro's body runs when its dependents build, so its package and every
+    // package that depends on it run.
+    let packaged = listed
+        .iter()
+        .filter(|m| m["selection_reason"]["kind"] == "package")
+        .collect_vec();
+    assert_ne!(packaged, [] as [&serde_json::Value; 0], "{listed:#?}");
+    for mutant in packaged {
+        let reason = &mutant["selection_reason"];
+        assert_eq!(reason["package"], "macros", "{mutant:#}");
+        assert_eq!(reason["cause"]["kind"], "compile_time", "{mutant:#}");
     }
+    assert!(
+        listed
+            .iter()
+            .all(|m| ["package", "in_diff"]
+                .contains(&m["selection_reason"]["kind"].as_str().unwrap())),
+        "{listed:#?}"
+    );
 ```
 
-  It does not compile until Step 8 gives `resolve` its new arguments. Then, before Step 8's
-  identity lookup lands, it fails with `left: {"package . outside_body"}` or with an
-  `unknown_function` mark: either is the RED.
+  RED at `557b6e2` (design Measured 26): it fails at `assert_ne!(packaged, [])`, because every
+  listed mutant was `full`.
 
-- [ ] **Step 5: the dependents reader test, in `src/scope/mod.rs`'s `mod test`.** It replaces
+  In `coverage_scope_run_records_why_a_mutant_run_the_classic_way_was_selected_in_coverage_scope_tree`,
+  delete the line `assert_eq!(reason["because"], "changed", "{mutant:#}");`.
+
+  `coverage_scope_list_selects_a_mutant_whose_killer_ran_it_where_coverage_could_not_see_in_schemata_env_cleared_tree`
+  edits `greeting`'s signature line, which now takes the package rule, so its `test` reasons
+  become `package`. `greeting`'s body is one line, and both of its mutants span the body, so a
+  body edit would make them `in_diff`. Replace the test with this one, which asserts the same
+  contract in the map, verbatim:
+
+```rust
+#[test]
+fn coverage_scope_map_links_a_killer_that_ran_where_coverage_could_not_see_to_its_function_in_schemata_env_cleared_tree()
+ {
+    if !llvm_tools_available(
+        "coverage_scope_map_links_a_killer_that_ran_where_coverage_could_not_see_to_its_function_in_schemata_env_cleared_tree",
+    ) {
+        return;
+    }
+    let tmp = copy_of_testdata("schemata_env_cleared");
+    let map = coverage_scope_json(&coverage_scope_base_map(tmp.path(), &[]));
+    // `greeting` runs only in a child whose environment the test clears, so no profile
+    // shows the CLI test executing it. Its kill joins the test to `greeting`'s record, so
+    // a body edit of `greeting` marks the test.
+    let linked = map["selections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .flat_map(|(index, selection)| {
+            let names = coverage_scope_test_names(&map, index);
+            selection["functions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|f| f["path"] == "src/main.rs: greeting")
+                .flat_map(|f| coverage_scope_named(&f["tests"], &names))
+                .collect_vec()
+        })
+        .collect_vec();
+    assert!(
+        linked
+            .iter()
+            .any(|name| name.contains("greets_with_cleared_environment")),
+        "{map:#}"
+    );
+}
+```
+
+  At `557b6e2` it passes (design Measured 26). Comment out the `link_plan_tests` call in
+  `build_map` (`src/schemata/coverage/map.rs:167` at `557b6e2`) by hand, watch it fail at its
+  `assert!`, and restore the call with an edit.
+
+  The other `coverage_scope_` tests edit lines wholly inside bodies, a test's assertion, which
+  now takes the target rule, or the `const` `LIMIT`, which takes the package rule. Their premises
+  hold under the new rules, so expect them to pass unchanged. If one fails, quote the failure, set
+  the assertion to what design Part 2 gives, name the table step in a comment, and record it in the
+  batch report.
+
+- [ ] **Step 7: run and commit.**
+  `cargo nextest run --all-features -E 'test(/scope::/) | test(/coverage_scope_/) | test(/schemata::test::a_scoped/)'`.
+  Expected: every test passes, `SKIPPED` 0. Quote the count. Then fmt and clippy, clean with the
+  bridge allows.
+
+```
+git commit -m 'Select against the body, target and package rules, from a diff that starts at the map' -- src/scope src/schemata/mod.rs tests/main.rs
+```
+
+  Add `src/list.rs` to the paths if this task changed it.
+
+---
+
+## Task 27: delete what the reduction leaves dead (Batch O)
+
+**Files:** delete `src/scope/resolve.rs`, `src/scope/callers.rs`, `src/scope/foreign.rs`,
+`src/scope/displace.rs`, `src/scope/typename.rs`, `src/scope/paths.rs` and `src/scope/lines.rs`.
+Modify `src/scope/{mod.rs,select.rs,tree.rs,literals.rs,test_util.rs}`, `src/schemata/mod.rs`,
+`src/list.rs`.
+
+- [ ] **Step 1: the dependents reader test, in `src/scope/mod.rs`'s `mod test`.** It replaces
   `a_path_dependency_or_patch_outside_the_workspace_is_an_outside_package`, whose `outside`,
-  `depended_on` and `foreign_dirs` are deleted:
+  `depended_on` and `foreign_dirs` go in Step 2. Verbatim:
 
 ```rust
     #[test]
@@ -5947,611 +6789,57 @@ fn t0() {
     }
 ```
 
-  It does not compile until Step 9 removes `packages`'s argument. Then it pins behaviour the tree
-  already has, so it passes at once: make `with_dependencies` stop after one hop by hand, watch
-  the `leaf` assertion fail, and restore it with an edit.
+  RED: it does not compile, E0061, because `WorkspacePackages::packages` takes the invoked package
+  names at `557b6e2` (`src/scope/mod.rs:733`). Step 2 removes the argument. It then pins behaviour
+  the tree has, so it passes at once: make `with_dependencies` stop after one hop by hand, watch
+  the `leaf` assertion fail, and restore the code with an edit.
 
-- [ ] **Step 6: the types.** In `src/scope/resolve.rs`, `Mark` replaces `Mark`, `Target` and `Why`.
-  `Resolution` keeps its two variants. `Mark` derives `Debug, Clone, PartialEq, Eq`; a
-  `RangeInclusive` field has no `Ord`, so the resolver keeps marks in a `Vec` and removes
-  duplicates by package and by function.
-
-```rust
-/// One thing a changed line marks.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Mark {
-    /// The function at `path` of `file` changed in a way only its own runs can show: a
-    /// line wholly inside its body, or, by an item rule or the `use` rule, its signature,
-    /// its attributes, its removal, or what a name in it resolves to. The tests that
-    /// executed it at the map are marked.
-    Body {
-        file: Utf8PathBuf,
-        path: String,
-        /// The function's lines at the base, its attributes and doc comments included.
-        lines: RangeInclusive<usize>,
-        /// The first changed line that marked it, for a cause that names it.
-        line: usize,
-        /// The package whose crate root reaches `file`.
-        package_dir: Utf8PathBuf,
-        /// The line lay wholly inside the function's body. False for a mark an item rule
-        /// or the `use` rule made.
-        edit: bool,
-        /// The function is test support: test-only code, or code under a `cfg` whose
-        /// predicate names `test` other than inside `not(…)`, such as
-        /// `cfg(any(test, feature = "testing"))`.
-        support: bool,
-    },
-    /// A doc comment that no macro reads changed at `line` of `file`. It reaches nothing,
-    /// unless a selection ran a doctest.
-    Doc { file: Utf8PathBuf, line: usize },
-    /// A change no body, item or `use` rule holds, in production code of the package at
-    /// `package_dir`. Every mutant of that package and of its dependents runs, and every
-    /// mutant a test of those packages executed at the map.
-    Package { package_dir: Utf8PathBuf, cause: Cause },
-    /// A change no body, item or `use` rule holds, in test-only code of the test target
-    /// whose crate root is `source` in the package at `package_dir`. Every mutant a test
-    /// of that target executed at the map runs, and, for a library's or a binary's own
-    /// unit-test target, every `none`-plan mutant of that crate.
-    Target {
-        package_dir: Utf8PathBuf,
-        source: Utf8PathBuf,
-        cause: Cause,
-    },
-}
-```
-
-  In `src/scope/mod.rs`, beside `Reason`:
-
-```rust
-/// Why a change takes the package rule: `cause` on a `package` reason.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub(crate) enum Cause {
-    /// A changed line that holds a token outside every function body: a signature, an
-    /// attribute or doc comment, an item, a field, a `use`, a `mod`, a macro definition
-    /// or invocation outside a body, or a line no function holds.
-    OutsideBody { file: String, line: usize },
-    /// A line inside a body, in a nested item other than a function, or in an invocation
-    /// of a macro the tree defines. Either can emit an item, such as an impl, that reaches
-    /// past the function.
-    ItemInBody { file: String, line: usize },
-    /// A line inside a body whose code runs when a crate builds: a `const fn`, a build
-    /// script, a proc-macro, or a package a build script or a proc-macro depends on. No
-    /// test's coverage sees it run.
-    CompileTime { file: String, line: usize },
-    /// A line inside the body of a function the map holds no record of, by path or by
-    /// extent, such as one new since the map.
-    UnknownFunction {
-        file: String,
-        line: usize,
-        item: String,
-    },
-    /// A renamed `.rs` file. The packages of both of its paths run.
-    RenamedFile { file: String, base_path: String },
-    /// A changed `.rs` file that an `include_str!`, `include_bytes!` or `include!` with a
-    /// literal path names, in a crate of this package that does not otherwise reach it.
-    /// The text is that crate's data.
-    IncludedFile { file: String, line: usize },
-}
-```
-
-  `Reason` gains, between `ChangedSinceMap` and `Test`:
-
-```rust
-    /// The diff changed production code of `package` in a way no body, item or `use`
-    /// rule holds, for `cause`. The mutant is in that package or one that depends on it,
-    /// or a test of those packages executed it at the map. `package` is the directory
-    /// from the tree root, `.` for the root.
-    Package { package: String, cause: Cause },
-    /// The diff changed test-only code of the test target whose crate root is `source`
-    /// in `package`, in a way no body, item or `use` rule holds, for `cause`. A test of
-    /// that target executed the mutant at the map, or the mutant is a `none`-plan mutant
-    /// of that crate.
-    Target {
-        package: String,
-        source: String,
-        cause: Cause,
-    },
-```
-
-  `FullInput` gains:
-
-```rust
-    /// A changed file that is not a build input, and that no crate root of a workspace
-    /// member reaches: a file that is not Rust, a `.rs` fixture, or a file of a package
-    /// outside the workspace. A test can build its path at run time.
-    UnreachedFile { file: String },
-    /// The diff's base side is not the map's tree at `line` of `file`: a line whose hash
-    /// differs, or a file the trees index that the map does not name (`line` 0). The diff
-    /// must start at the tree the map was collected on.
-    BaseDiffers { file: String, line: usize },
-```
-
-  `Cause::kind` and `Reason::kind` return the serialized `kind`. The test renderers are test code,
-  so they are verbatim. In `resolve.rs`, replacing `Target::rendered` and `Why::rendered`:
-
-```rust
-#[cfg(test)]
-impl Mark {
-    /// The mark as `body <file>: <path>`, `package <dir> <cause kind>`,
-    /// `target <dir> <source> <cause kind>` or `doc <file>:<line>`, with `.` for the root
-    /// package.
-    fn rendered(&self) -> String {
-        match self {
-            Mark::Body { file, path, .. } => format!("body {file}: {path}"),
-            Mark::Package { package_dir, cause } => {
-                format!("package {} {}", super::display_dir(package_dir), cause.kind())
-            }
-            Mark::Target {
-                package_dir,
-                source,
-                cause,
-            } => format!(
-                "target {} {source} {}",
-                super::display_dir(package_dir),
-                cause.kind()
-            ),
-            Mark::Doc { file, line } => format!("doc {file}:{line}"),
-        }
-    }
-}
-```
-
-  `Resolution::marked` renders each mark this way. `Resolution::why` is deleted: no mark has more
-  than one rule now. `Reason::rendered` gains the arms
-  `Reason::Package { package, cause } => format!("package {package} {}", cause.kind()),` and
-  `Reason::Target { package, source, cause } => format!("target {package} {source} {}", cause.kind()),`.
-  A target's `source` is relative to its package directory, as a map test's `source` is.
-
-  INTENT: `display_dir`, in `scope/mod.rs`, private to the crate, is the one place the root
-  package's empty directory becomes `.`. `Reason::Package` stores its result.
-
-- [ ] **Step 7: the trees know each function's body.** In `src/scope/tree.rs`.
-
-  INTENT, on `FnItem`, beside `lines`:
-
-```rust
-    /// The lines strictly between its body's braces, or `None` for a function with no
-    /// body or one whose braces are on adjacent lines. A line that holds a brace holds
-    /// part of the signature or nothing, so it is never in the body.
-    pub body: Option<RangeInclusive<usize>>,
-    /// It is a `const fn`, whose body a constant can evaluate when the crate builds.
-    pub const_fn: bool,
-    /// It is test support: test-only code, or code under a `cfg` whose predicate names
-    /// `test` other than inside `not(…)`, such as `cfg(any(test, feature = "testing"))`.
-    pub support: bool,
-    /// The lines inside its body that a nested item other than a function holds, and the
-    /// lines of each macro invocation inside it, with the last segment of the macro's
-    /// path. A line in one may reach past the function.
-    pub opaque: Vec<(RangeInclusive<usize>, Option<String>)>,
-```
-
-  The indexer already computes `test` and `const_fn` for `ItemKind::Function`: move them onto
-  `FnItem`, and widen `test` into `support` with a second predicate beside `is_cfg_test`
-  (`tree.rs:1500`): any `cfg` whose tokens hold the ident `test` outside a `not(…)` group.
-  `is_cfg_test` keeps its meaning, test-only, for the item index below. Read the body's braces from `block.brace_token.span` in `Indexer::function`, which
-  `visit_item_fn`, `visit_impl_item_fn` and `visit_trait_item_fn` call. Collect `opaque` with a
-  `syn::visit::Visit` over the block that records each `Stmt::Item` that is not `Item::Fn`, and
-  each `ExprMacro`, `StmtMacro` and item macro, with its span's lines, and does not descend into a
-  nested `Item::Fn`: that function's own `FnItem` holds its body.
-
-```rust
-    /// The innermost function of `file` whose body holds `line`, from 1.
-    pub(crate) fn body_at(&self, file: &Utf8Path, line: usize) -> Option<&FnItem>
-```
-
-  INTENT: as `function_at`, filtered on `body` rather than `lines`.
-
-```rust
-    /// Whether `line` of `file`, from 1, holds part of a token. A blank line, or one that
-    /// holds only a comment that is not a doc comment, holds none.
-    pub(crate) fn holds_token(&self, file: &Utf8Path, line: usize) -> bool
-```
-
-  INTENT: `IndexedFile` keeps a sorted `Vec` of the line ranges of every token of
-  `text.parse::<proc_macro2::TokenStream>()`, walked into every group, with both of a group's
-  delimiters. A doc comment is a `#[doc]` attribute token on its own lines, so it holds a token.
-  A multi-line string literal holds a token on each of its lines.
-
-```rust
-    /// The names that a `macro_rules!` anywhere in the tree defines, in a body or not.
-    pub(crate) fn macro_names(&self) -> &BTreeSet<String>
-```
-
-  **The item index, for the second decision's item rules.** One record per item, nested items
-  included, outside or inside a body. Reuse the indexer's `Item` and `ItemKind` where they fit
-  (Task 25 deletes the rest of them):
-
-```rust
-/// An item as the item rules read it (design, Part 2).
-pub(crate) struct ItemRecord {
-    /// Its kind, and its path in its file: the module path, an impl's self type and
-    /// trait, and its name. A `use`, a macro invocation and an item with no name carry
-    /// their text instead. Two items with one identity in one file have none.
-    pub identity: (ItemKind, String),
-    /// Its lines, its attributes and doc comments included.
-    pub lines: RangeInclusive<usize>,
-    /// The name the name search looks for, or `None`.
-    pub name: Option<String>,
-    /// It reaches other code through more than its name, or holds an item that does
-    /// (design, Part 2, A channel past the item).
-    pub channel: bool,
-    /// It has no `pub` and lies in no impl or trait.
-    pub private: bool,
-    /// A derive other than the standard library's, or an attribute that is not built in,
-    /// is on it or on an item around it.
-    pub macro_read: bool,
-    /// It is test-only: `is_cfg_test` on it or on an item or module declaration around
-    /// it, a `#[test]` function, or a file that only `tests/`, `benches/` or `examples/`
-    /// roots reach.
-    pub test_only: bool,
-    /// It lies inside a function body.
-    pub in_body: bool,
-}
-```
-
-```rust
-    /// The items of `file` that hold `line`, from 1, outermost first.
-    pub(crate) fn items_at(&self, file: &Utf8Path, line: usize) -> Vec<&ItemRecord>
-
-    /// The item of `file` with `identity`, or `None` when no item or two items have it.
-    pub(crate) fn item(&self, file: &Utf8Path, identity: &(ItemKind, String)) -> Option<&ItemRecord>
-
-    /// The text of `lines` of `file`, for comparing an item across the trees.
-    pub(crate) fn text(&self, file: &Utf8Path, lines: &RangeInclusive<usize>) -> &str
-
-    /// Every line of `scope` that holds `name` as a whole word, other than a line whose
-    /// first token is `//`.
-    pub(crate) fn uses(&self, name: &str, scope: &Scope) -> Vec<(&Utf8Path, usize)>
-
-    /// Every function of the module that holds `line` of `file`, and of the modules inside
-    /// it.
-    pub(crate) fn module_functions(&self, file: &Utf8Path, line: usize) -> Vec<&FnItem>
-
-    /// The crates whose code names `file` in an `include_str!`, `include_bytes!` or
-    /// `include!` with a literal path, and that no `mod` of theirs reaches it through.
-    pub(crate) fn includers(&self, file: &Utf8Path) -> Vec<&CrateRoot>
-```
-
-  INTENT for `Scope`, a private enum beside `Tree`: `Files` (a private item's file and the files
-  of the modules declared inside it) or `Packages` (a set of package directories). The resolver
-  builds it from `private`, the file's crate root, `test_only` and `Packages::dependents`, as
-  design Part 2, The name search, says. `uses` reads the text the tree already holds: the
-  probe of Measured 25 did the same search with `git grep -w -F`, and the tree must not run
-  `git` (Measured 12).
-
-- [ ] **Step 8: the resolution.** In `src/scope/resolve.rs`, `resolve` takes the trees, the
-  changes and the packages:
-
-```rust
-/// Resolve every changed line to marks.
-///
-/// Each line is read in the tree of its side: a deleted base line at the base, and an
-/// inserted head line at the head. A build input, or a file no crate root reaches, is an
-/// input no rule resolves, and the first one stops the resolution. A line that holds no
-/// token marks nothing. A line wholly inside the body of a function that runs only when
-/// a test runs it marks that function. An item that reaches other code only by its name
-/// marks the functions that use the name. A private `use` marks its module's functions.
-/// Any other line marks its package in production code, and its test target in test-only
-/// code (design, Part 2).
-pub(crate) fn resolve(
-    base: &Tree,
-    head: &Tree,
-    changes: &Changes,
-    packages: &Packages,
-) -> Resolution
-```
-
-  INTENT: for each changed file, in diff order, apply design Part 2's table of twelve steps in
-  its order. A file that is not `.rs`, or one neither tree reaches on the line's side, is
-  `UnreachedFile`, unless `literals::is_build_input` holds, which is `BuildInput`. A `whole_file`
-  `.rs` patch stays `BaseText`. A renamed `.rs` file adds `Cause::RenamedFile` for the package of
-  each path. For a line: `holds_token` false marks nothing (step 3). Steps 4, 5 and 11 read
-  `items_at` on the line's side and `item` on the other side. Step 4 takes the outermost item
-  outside every body that the other tree does not hold, and applies the added or the removed
-  rule. Step 5 compares `text` of the innermost item and of its counterpart. Step 6 is a line in
-  an `opaque` range whose nested item has `channel`, that no nested function's body between it
-  and the line holds, or a macro invocation whose name either tree's `macro_names` holds. Step 7
-  is `const_fn`, a crate root with `build_script`, or a package in `packages.compile_time`. Step
-  8 is `body_at`, and makes a `Body` mark with `edit: true`. Step 9 is a doc comment line whose
-  item has no `macro_read`, and makes a `Doc` mark. Step 10 is a private `use` not at a crate
-  root's top level, and makes one `Body` mark with `edit: false` per `module_functions` function,
-  at each side. Step 11 applies the changed-item rule. The added, removed and changed-item rules
-  read `channel`, `name` and `uses` as Part 2 says, and make `Body` marks with `edit: false`.
-  The fallback, step 12 and every rule's otherwise, is a `Package` mark in production code and a
-  `Target` mark in test-only code, one per test target whose crate root reaches the file. A `.rs`
-  file with an entry in `includers` also makes a `Package` mark with `Cause::IncludedFile` for
-  each includer's package. The package is the `package_dir` of each crate root that reaches the
-  file, read by `Tree::crate_of`. Keep one `Package` mark per package and one `Target` mark per
-  target, with the first cause. Keep one `Body` mark per function, with its first line.
-
-```rust
-/// Whether the map's verdict on tests run at once holds for this change: every mark is a
-/// body edit of production code that is not test support. A change to a test, to a test
-/// helper, or outside a body may change what the tests share, and the map's run never ran
-/// that alongside its copies.
-pub(crate) fn verdict_holds(resolution: &Resolution) -> bool
-```
-
-  INTENT: `Marked` with every mark a `Body` with `edit` true and `support` false, and no changed
-  line in test support. A `Doc`, `Package` or `Target` mark, or a `Body` mark with `edit` false,
-  is false. So is a test-support line that a rule resolved to nothing, such as a test added:
-  `Resolution::Marked(Vec<Mark>)` becomes `Marked { marks: Vec<Mark>, support_changed: bool }`,
-  and `support_changed` is set by every line the resolver reads in test support, marked or not.
-  Every `match` on it follows. `Unresolved` is false. It replaces
-  `tests_changed`. `ScopeRecord::tests_changed` becomes `verdict_holds: bool`, which
-  `scope_mutants` sets from it, and `map_verdict` in `src/schemata/mod.rs` reads it:
-  `.filter(|scope| scope.verdict_holds)`. The test
-  `a_scoped_run_takes_the_map_s_concurrent_verdict_only_when_no_test_changed` becomes:
-
-```rust
-    #[test]
-    fn a_scoped_run_takes_the_map_s_concurrent_verdict_only_when_the_verdict_holds() {
-        let mut map = CoverageMap::empty();
-        map.concurrent_baseline_passed = Some(true);
-        map.test_jobs = 4;
-        let record = |verdict_holds: bool| ScopeRecord {
-            map: "coverage.json".into(),
-            full_input: None,
-            reasons: HashMap::new(),
-            base: Some(map.clone()),
-            at_map: HashMap::new(),
-            marked_tests: BTreeSet::new(),
-            verdict_holds,
-        };
-        assert_eq!(map_verdict(Some(&record(true))), Some((true, 4)));
-        // A change outside a production function's body may make the tests interfere.
-        assert_eq!(map_verdict(Some(&record(false))), None);
-        assert_eq!(map_verdict(None), None);
-    }
-```
-
-  `method_callers` leaves `ScopeRecord` in Task 25. Until then keep the field and set it to `None`.
-
-- [ ] **Step 9: packages and trees.** In `src/scope/mod.rs`. Its module doc becomes:
-
-```rust
-//! Select the mutants a diff can affect, from a coverage map of an earlier run.
-//!
-//! The diff's base side is read at the base B, rebuilt from the tree with the diff
-//! reversed. Its head side is read at the head H, the tree being tested. A changed line
-//! wholly inside a function's body marks that function, and the tests the map says
-//! executed it select the mutants whose plans hold them. Any other changed line in a Rust
-//! file marks its package, which runs with every package that depends on it. A file no
-//! crate root reaches, a build input, or a map that differs from this run runs every
-//! mutant, and says which input.
-//!
-//! See `docs/work/coverage-scope/design.md`.
-```
-
-  INTENT: `Packages` keeps `compile_time` and `dependents`. `depended_on` and `outside` go, and
-  their doc comments with them. `WorkspacePackages::packages` takes no argument.
-  `WorkspacePackages::read` keeps `dirs`, `depends_on`, `crates` and `compile_time`. `Trees::read`
-  parses every workspace member's crates, not only those that hold a file the map names and their
-  dependencies: a change in an unrelated member is then placed in its own package, which selects
-  nothing outside it and its dependents (design, Part 2, The trees). `scope_mutants` calls
-  `resolve(&trees.base, &trees.head, &changes, &packages)`. Change the two test helpers' `resolve`
-  calls to the same shape: `test_util::resolved` passes `&Packages::default()`, and
-  `select.rs`'s `selected_at` passes `packages`.
-
-- [ ] **Step 10: the selection.** In `src/scope/select.rs`. `select`'s doc becomes:
-
-```rust
-/// Select the candidates the change can affect.
-///
-/// The diff must start at the map's tree: a base file the map does not name, or a base
-/// line whose hash differs from the map's, runs every mutant (`base_differs`).
-///
-/// A candidate on a changed head line is `in_diff`. A candidate in a package that a
-/// production change marked, or in a package that depends on one, is `package`. So is one
-/// whose plan holds a test of those packages, or whose `all` plan is in a selection that
-/// holds one. A candidate whose plan holds a test of a marked test target, or whose `all`
-/// plan is in a selection that holds one, or a `none`-plan candidate of a marked unit-test
-/// target's crate, is `target`. Otherwise its line maps to the map's tree through the diff.
-/// A candidate whose position and description match no mutant of the map runs every
-/// mutant: an ordinal or a name alone would bind an equal mutant's plan.
-///
-/// A body mark becomes the map's records of its function: by path, or by extents that
-/// overlap its lines at the base, which are its lines at the map. None turns it into the
-/// fallback's mark. Their tests select every mutant whose plan holds one.
-///
-/// A body mark that reaches no test runs every mutant when its selection's coverage is
-/// incomplete, because a test coverage could not see may have executed it. So does a doc
-/// mark, because an incomplete selection may have run a doctest.
-```
-
-  INTENT: first, `base_differs`. For each file `Trees::read` indexes at the base, take its text
-  and its `line_hashes`. A file the map's `files` does not name is `BaseDiffers { file, line: 0 }`.
-  The first line whose hash differs is `BaseDiffers { file, line }`. Run it after the
-  resolution's own full inputs and before any mark. `Selector::hunks` goes: `resolve` now places
-  every file. `Selector::functions` goes: a `Body` mark carries its lines, so no lookup by path
-  can bind another function of that path (`s2`). For each `Body` mark, find the map's functions
-  as `map_functions` does today, by path and then by extent, with the mark's base lines as its
-  lines at the map. None found turns the mark into the fallback's mark for its file and line:
-  `Package` in production code, `Target` in test-only code, with
-  `Cause::UnknownFunction { file, line, item: "<file>: <path>" }`. Otherwise apply the
-  `unobserved_change` check as `reach` does today, keep its tests and its selections, and keep its
-  lines for `unreached`. A `Doc` mark in a run with an incomplete selection is
-  `unobserved_change`, and otherwise selects nothing. For the `Package` marks, compute the set S:
-  each marked package and every package in `packages.dependents` of it. A test belongs to S when
-  its `package_dir` is in S or is `None`. For each `Target` mark, a test belongs to it when its
-  `package_dir` and `source` match the target's, or when either is `None`. `reason` returns, in
-  this order: `in_diff`; `package` for a candidate whose package is in S, or whose plan holds a
-  test of S, or whose plan is `all` in a selection that holds a test of S; `target` for a
-  candidate whose plan holds a test of a marked target, or whose plan is `all` in a selection that
-  holds one, or whose plan is `none` in the crate of a marked unit-test target; then the plan
-  reasons as today. A candidate's package is the `package_dir` of the crate root that reaches its
-  file. `package` names the first marked package, by directory order, that reaches the candidate,
-  and `target` the first marked target. `Because`, `Via::Displaced` and `Reached::viable` go.
-
-  `scope_mutants` records `marked_tests` from the `Body` marks only, as Part 6 step (c) says.
-
-- [ ] **Step 11: delete the tests whose clauses this task reverses or removes.** Each asserts a rule
-  the decision deletes, or a result the package rule replaces:
-
-| File | Tests |
-|---|---|
-| `src/scope/resolve.rs` | every test in `mod test` except the two of Step 4. That is: `a_changed_function_body_marks_that_function_only`, `an_added_ignore_attribute_marks_its_test`, the two `a_changed_const_…`, `a_use_an_inner_attribute_or_an_impl_header_…`, `a_new_function_or_comment_marks_nothing_…`, `a_changed_associated_const_…`, `a_changed_item_marks_the_functions_that_name_its_type_alias`, `a_changed_cfg_or_cfg_attr_line_runs_full`, `a_renamed_rust_file_runs_full`, `a_changed_invocation_or_macro_rules_…`, `a_new_drop_impl_…`, the five `a_change_to_a_derived_type_…`, `…_entity_model_…`, `…_macro_that_emits_…`, `…_cannot_compute_…` and `…_manual_impl_…` tests, `a_test_that_assigns_…`, `a_derived_type_marks_where_…`, the three caller tests, the six displacement tests, the two literal tests, `a_change_touches_tests_when_…`, `a_changed_use_marks_…`, `a_changed_mod_declaration_…` and `a_new_impl_on_one_line_…`, with `GETTERS`, `AT_INVOCATION`, `AT_DEFINITION`, `NOWHERE`, `getters_change`, `SHAPES`, `EMITTED`, `METER` and `meter_change` |
-| `src/scope/select.rs` | `a_change_the_build_carries_to_every_test_…`, `a_marked_function_in_a_file_the_map_does_not_name_runs_every_mutant`, `a_new_impl_for_a_type_the_base_has_…`, `a_none_plan_mutant_in_a_marked_function_is_selected`, `an_added_derive_selects_…`, `a_function_changed_both_since_the_map_and_on_the_branch_runs_every_mutant` and `a_mutant_on_a_line_changed_since_the_map_is_selected`. The last two assert the bridge from C to B, which the second decision deletes. Step 3a's first test covers what replaces it |
-| `src/scope/mod.rs` | `a_path_dependency_or_patch_outside_the_workspace_is_an_outside_package` |
-
-  The `a_changed_function_body_…` outcome example lives on as the first row of Step 4's table.
-  Step 3's tests cover the package rule, and the proc-macro integration test below covers a
-  compile-time package end to end.
-
-- [ ] **Step 12: the integration tests in `tests/main.rs`.**
-
-  `coverage_scope_list_runs_every_mutant_on_a_proc_macro_change_in_schemata_compile_time_dependency_tree`
-  becomes `coverage_scope_list_runs_a_proc_macro_s_package_and_its_dependents_in_schemata_compile_time_dependency_tree`.
-  Its loop over `listed` becomes:
-
-```rust
-    // The proc-macro's body runs when its dependents build, so its package and every
-    // package that depends on it run.
-    let packaged = listed
-        .iter()
-        .filter(|m| m["selection_reason"]["kind"] == "package")
-        .collect_vec();
-    assert_ne!(packaged, [] as [&serde_json::Value; 0], "{listed:#?}");
-    for mutant in packaged {
-        let reason = &mutant["selection_reason"];
-        assert_eq!(reason["package"], "macros", "{mutant:#}");
-        assert_eq!(reason["cause"]["kind"], "compile_time", "{mutant:#}");
-    }
-    assert!(
-        listed.iter().all(|m| ["package", "in_diff"]
-            .contains(&m["selection_reason"]["kind"].as_str().unwrap())),
-        "{listed:#?}"
-    );
-```
-
-  In `coverage_scope_run_records_why_a_mutant_run_the_classic_way_was_selected_in_coverage_scope_tree`,
-  delete the line `assert_eq!(reason["because"], "changed", "{mutant:#}");`.
-
-  `coverage_scope_list_selects_a_mutant_whose_killer_ran_it_where_coverage_could_not_see_in_schemata_env_cleared_tree`
-  edits `greeting`'s signature line. That line takes the changed-item rule when only function
-  bodies use `greeting`, and the package rule otherwise. Run the test as it stands first. If it
-  passes, the changed-item rule reached the killer link it guards: keep it, and skip the
-  replacement below. If it fails because its `test` reasons became `package`, probe: build the map as the test does, and run
-  `jq '.selections[].functions[] | select(.path == "src/main.rs: greeting") | .tests'` on it. If
-  `greeting`'s record lists the CLI test's index, replace the test with this map-level one. If it
-  lists none, stop and report: the link then has no record to join in this tree.
-
-```rust
-#[test]
-fn coverage_scope_map_links_a_killer_that_ran_where_coverage_could_not_see_to_its_function_in_schemata_env_cleared_tree()
- {
-    if !llvm_tools_available(
-        "coverage_scope_map_links_a_killer_that_ran_where_coverage_could_not_see_to_its_function_in_schemata_env_cleared_tree",
-    ) {
-        return;
-    }
-    let tmp = copy_of_testdata("schemata_env_cleared");
-    let map = coverage_scope_json(&coverage_scope_base_map(tmp.path(), &[]));
-    // `greeting` runs only in a child whose environment the test clears, so no profile
-    // shows the CLI test executing it. Its kill joins the test to `greeting`'s record, so
-    // a body edit of `greeting` marks the test.
-    let linked = map["selections"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .enumerate()
-        .flat_map(|(index, selection)| {
-            let names = coverage_scope_test_names(&map, index);
-            selection["functions"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|f| f["path"] == "src/main.rs: greeting")
-                .flat_map(|f| coverage_scope_named(&f["tests"], &names))
-                .collect_vec()
-        })
-        .collect_vec();
-    assert!(
-        linked
-            .iter()
-            .any(|name| name.contains("greets_with_cleared_environment")),
-        "{map:#}"
-    );
-}
-```
-
-  Watch it fail first: comment out the `link_plan_tests` call in `build_map` by hand, run it, and
-  restore the call with an edit.
-
-  The other `coverage_scope_` tests edit lines wholly inside bodies, or a `const` whose test's
-  premise holds under the package rule: `breaks_when_asked` executes no production function, so
-  it is in no plan, and only the lazy baseline finds it. Expect them to pass unchanged. A `const`
-  that only function bodies use now takes the changed-item rule, not the package rule. If a test
-  asserts `package` for such a `const`, quote the failure, set the assertion to what design Part 2
-  gives, name the table step in a comment, and record the change in the batch report.
-
-- [ ] **Step 13: run, without committing.**
-  `cargo nextest run --all-features -E 'test(/scope::/) | test(/coverage_scope_/)'`. Expected:
-  every test passes, `SKIPPED` 0. Quote the count. `cargo clippy` warns of dead code now; Task 25
-  removes it. Do not commit until Task 25's Step 4.
-
----
-
-## Task 25: delete what the inversion leaves dead (Batch L)
-
-**Files:** delete `src/scope/callers.rs`, `src/scope/foreign.rs`, `src/scope/displace.rs`,
-`src/scope/typename.rs`, `src/scope/paths.rs` and `src/scope/lines.rs`. Modify `src/scope/{mod.rs,resolve.rs,select.rs,tree.rs,literals.rs,test_util.rs}`,
-`src/schemata/mod.rs`, `src/list.rs`.
-
-- [ ] **Step 1: delete the items.** Each is unreachable after Task 24, so `cargo clippy` names it.
-  Delete by the list, and confirm each with `graft callers <symbol>` before it goes:
+- [ ] **Step 2: delete the items.** Each is dead after Task 26, so `cargo clippy` names it once its
+  bridge allow goes. Confirm each with `graft callers <symbol>` before it goes:
 
 | Where | Delete |
 |---|---|
-| `scope/mod.rs` | `mod lines`, `Reason::ChangedSinceMap`, `FullInput::LaggedSpan`, `FullInput::TestNotInTree`, `mod callers`, `mod displace`, `mod foreign`, `mod paths`, `mod typename`, `ForeignNames`, `Because`, `Probed`, `PROBED`, `sysroot`, `Reason::Displaced`, `Reason::NewlyViable`, the `because` field of `Reason::Test`, `ScopeRecord::method_callers`, `ScopeReport::method_callers`, `WorkspacePackages::foreign_dirs` and `outside`, `overriding_paths`, and the `FullInput` variants `CfgChanged`, `UnheldLine`, `RenamedFile`, `NewDropImpl`, `ItemMacro`, `GlobReexport`, `UnattributedDerive`, `UnknownGenerator`, `MacroDerivedType`, `UnnamedPackageFile`, `UnmappedPackage`, `CompileTimePackage` and `BuildScript` |
-| `scope/resolve.rs` | `Target`, `Why`, `Side` if unused, and every `Resolver` method Task 24 does not call: `not_rust`'s literal arm, `literal`, `type_line`, `is_type_line`, `emitted_at`, `derived`, `macro_at_base`, `macro_item`, `invocation`, `new_impl`, `in_new_impl`, `use_item`, `files_under`, `displace`, `item`, `module`, `names_from`, `mark_naming`, `mark_naming_within`, `is_macro`, `same_macro`, `lines`, `is_type_named`, `is_comment` |
-| `scope/tree.rs` | first reuse in Step 7's item index what it can of `Item`, `ItemKind`, `items` and `item_at`: one index of items, not two. Then delete the rest of `Item`, `ItemKind`, `MacroItem`, `Emits`, `TypeDef`, `UseBinding`, `Refers`, `impl_of`, `is_free_function`, `is_module_level`, `item_at`, `item_by_path`, `items`, `functions_in`, `in_cfg`, `types`, `type_by_path`, `uses`, `files_under`, and the indexer's `named`, `type_def`, `idents`, `paths`, `calls`, `field_paths`, `value`, `derive_names`, `use_bindings`, `type_segments`, `FieldDeserialize`, `deserializes`, `DESERIALIZERS`, `emits`, `Emitted`, `derived_items`, `bindable_name`, `is_meta_attribute`, `fragment`, `head_ident`, `use_renames`, `type_name`. Keep what `build_map` reads: `Tree::files`, `functions`, `function_at`, `crates`, `crate_of`, `reaches`, `line` |
-| `scope/literals.rs` | `Literal`, `literals` and `Literal::names`. Keep `is_build_input`, `string_literals` and `normalize`: `schemata::reads` and `WorkspacePackages::read` use them |
-| `scope/select.rs` | `Via`, `Reach`'s `Via` half, `Reached::viable`, `Selector::hunks`, `Selector::functions`, `Selector::mapped` and `instrumented` if unused, `Selector::changed_since_map`, `Selector::lines`, the lag arm of `check_test` and `in_crates` if nothing else reads it |
+| `scope/mod.rs` | `mod resolve`, `mod lines`, `mod callers`, `mod displace`, `mod foreign`, `mod paths`, `mod typename`; `ForeignNames`, `Because`, `Probed`, `PROBED`, `sysroot`; `Reason::ChangedSinceMap`, `Reason::Displaced`, `Reason::NewlyViable`; `ScopeRecord::method_callers` and `ScopeReport::method_callers`, with the `method_callers: None` lines of the two `ScopeRecord` literals in `src/schemata/mod.rs`'s tests; `Packages::depended_on` and `outside`; `WorkspacePackages::foreign_dirs` and `outside`, and `overriding_paths`; `WorkspacePackages::packages`'s argument and the `depended_on` it computed; the `FullInput` variants `CfgChanged`, `UnheldLine`, `RenamedFile`, `NewDropImpl`, `ItemMacro`, `GlobReexport`, `UnattributedDerive`, `UnknownGenerator`, `MacroDerivedType`, `LaggedSpan`, `TestNotInTree`, `UnnamedPackageFile`, `UnmappedPackage`, `CompileTimePackage` and `BuildScript` |
+| `scope/tree.rs` | `Item`, `ItemKind`, `MacroItem`, `Emits`, `TypeDef`, `UseBinding`, `Refers`, `impl_of`, `is_free_function`, `is_module_level`, `item_at`, `item_by_path`, `items`, `functions_in`, `in_cfg`, `types`, `type_by_path`, `uses`, `files_under`, `file_module` if unused, and the indexer's `named`, `type_def`, `idents`, `paths`, `calls`, `field_paths`, `value`, `derive_names`, `use_bindings`, `type_segments`, `FieldDeserialize`, `deserializes`, `DESERIALIZERS`, `emits`, `Emitted`, `derived_items`, `bindable_name`, `is_meta_attribute`, `fragment`, `head_ident`, `use_renames`, `type_name`, and the path check at `tree.rs:649`. Keep what `place`, `build_map` and the reach walk read: `Tree::files`, `functions`, `function_at`, `crates`, `crate_of`, `roots_of`, `reaches`, `line`, `place`, `macro_names`, `includers` |
+| `scope/literals.rs` | `Literal`, `literals` and `Literal::names`. Keep `is_build_input`, `string_literals` and `normalize`: `rules`, `schemata::reads` and `WorkspacePackages::read` use them |
+| `scope/select.rs` | `Via`, `Reach`'s `Via` half, `Reached::viable`, `Selector::hunks`, `Selector::functions`, `Selector::changed_since_map`, `Selector::lines`, the lag arm of `check_test`, and `Selector::mapped`, `instrumented` and `in_crates` if nothing else reads them |
+| `scope/test_util.rs` | `resolved`, `resolved_with`, `resolved_probed`, `NOT_PROBED`, `default_foreign` and `resolve_both`, with their imports. Keep `tree`, `try_tree`, `set`, `unified`, `edited`, `as_refs` and `diff_of` |
 
-  The unit tests inside the deleted files go with them, `lines.rs`'s
-  `line_map_pairs_unchanged_lines_across_an_insertion_and_a_deletion` included. `similar` stays a
-  dependency only if `graft grep "similar::"` still names a use outside `scope`.
+  The unit tests inside the deleted files go with them: every test of `resolve.rs`, and
+  `lines.rs`'s `line_map_pairs_unchanged_lines_across_an_insertion_and_a_deletion`. The four tests
+  of `tree.rs` stay: they assert the function index, which `build_map` reads. `similar` stays a
+  dependency only if `graft grep "similar::"` names a use outside `test_util.rs`. If that is its
+  only use, move it to `[dev-dependencies]` at the same version.
 
-- [ ] **Step 2: the test helpers lose `Probed` and `ForeignNames`.** `test_util.rs` keeps `tree`,
-  `try_tree`, `set`, `unified`, `edited`, `as_refs` and `resolved`, and loses `resolved_with`,
-  `resolved_probed`, `NOT_PROBED` and `default_foreign`. `resolved` ends in
-  `resolve(&tree(base), &tree(head), &changes, &Packages::default())`. In `select.rs`,
-  `selected_at`'s resolution becomes:
-
-```rust
-        let resolution = resolve(&base_tree, &head_tree, &changes, packages);
-```
-
-  and its `probed` binding and the `ForeignNames` and `Probed` imports go.
+  Then remove every bridge allow. `git grep -n "coverage-scope bridge"` must print nothing.
 
 - [ ] **Step 3: gates.** `cargo fmt --all --check`, `cargo clippy --all-targets --all-features --
   -D warnings`, `cargo +1.88 check --all-targets`, then the whole
-  `cargo nextest run --all-features --test-threads 2`. Expected: clean, and the suite count is
-  Task 24 Step 1's baseline, less the tests Step 11 and Step 1 deleted, plus the tests Task 24
-  added. Quote all three numbers, and `SKIPPED` 0.
+  `cargo nextest run --all-features --test-threads 2`. Expected: clean. The suite count is Task 24
+  Step 1's baseline, less the tests Tasks 26 and 27 deleted, plus the tests Tasks 24 to 27 added.
+  Quote all three numbers, and `SKIPPED` 0.
 
   Then the diff's mutants, with CI's flags and the unit tests only:
   `cargo mutants -vV --in-diff <(git diff abf4e31) --timeout=500 --build-timeout=500
   --exclude=windows.rs --exclude=console.rs -- --bin cargo-mutants`. A missed mutant is a question
-  about the program first (jast-platform `AGENTS.md`, Mutation testing). A miss in `resolve`'s
-  classification, `verdict_holds` or the package rule's reach is in a contract we own: answer it
-  with a test through `resolve` or `select`. Record each answer in `impl.md`.
+  about the program first (jast-platform `AGENTS.md`, Mutation testing). A miss in `place`,
+  `resolve`, `verdict_holds`, the base check or the package and target rules' reach is in a
+  contract we own: answer it with a test through `place`, `resolve` or `select`. Record each
+  answer in `impl.md`.
 
-- [ ] **Step 4: commit both tasks.**
+- [ ] **Step 4: commit.** `git commit -- <path>` records the deletion of a tracked path, so list
+  the deleted files:
 
 ```
-git add <every new file, if any>
-git commit -m 'Scope each change by what it can reach, and start the diff at the map'"'"'s tree' -- src/scope src/schemata/mod.rs src/list.rs tests/main.rs
+git commit -m 'Delete the rules the body, target and package rules replace' -- src/scope src/schemata/mod.rs src/list.rs Cargo.toml Cargo.lock
 ```
 
-  List the deleted files too: `git commit -- <path>` records a deletion of a tracked path. Check
+  Drop `Cargo.toml` and `Cargo.lock` from the paths if `similar` did not move. Check
   `git status --short` after: only ` M .gitignore` and `?? .ignore` stay.
 
 ---
 
-## Task 26: the toolchain and build-input checks (Batch M)
+## Task 28: the toolchain and build-input checks (Batch P)
 
 **Files:** modify `src/coverage_map.rs`, `src/scope/mod.rs`, `src/schemata/coverage/map.rs`.
 
@@ -6808,131 +7096,145 @@ git commit -m 'Run a scoped run full when the toolchain or a build input differs
 
 ---
 
-## Task 27: `NEWS.md` and the book (Batch M)
+## Task 29: `NEWS.md` and the book (Batch P)
 
 **Files:** modify `NEWS.md`, `book/src/coverage-scope.md`.
 
-**The design commit of 2026-12-03 leaves the book unchanged on purpose.** It describes what the
-code does, and the code changes in Tasks 24 to 26. This task brings it to the code.
+**The design commits of 2026-12-03 and 2026-12-04 leave the book unchanged on purpose.** It
+describes what the code does, and the code changes in Tasks 24 to 28. This task brings it to the
+code.
 
 - [ ] **Step 1: `NEWS.md`.** Rewrite the two `--base-coverage` bullets under `## Unreleased`. The
-  selection: `--in-diff` starts at the map's tree, and any other base runs every mutant; an
-  edit wholly inside a function's body selects the mutants whose tests executed the function; a
-  test added selects nothing, and a test removed or ignored selects what it executed; an item that
-  reaches other code only by its name selects what the functions using it reached; any other
-  change runs its package, the packages that depend on it, and the mutants their tests executed,
-  as reason `package`, or in test-only code what its own test target's tests executed, as reason
-  `target`; a file no crate root reaches runs every mutant. The map: version 2, with the toolchain and a hash of the build
-  inputs; a run whose toolchain or build inputs differ runs every mutant. Remove "and `rust-src`
-  to resolve method callers".
+  selection: `--in-diff` starts at the map's tree, and any other base runs every mutant. An edit
+  wholly inside a production function's body selects the mutants whose tests executed the
+  function. Any change to test-only code selects what its own test target's tests executed, as
+  reason `target`. Any other change in a Rust file runs its package, the packages that depend on
+  it, and the mutants their tests executed, as reason `package`. A file no crate root reaches runs
+  every mutant. The map: version 2, with the toolchain and a hash of the build inputs. A run whose
+  toolchain or build inputs differ runs every mutant. Remove "and `rust-src` to resolve method
+  callers".
 - [ ] **Step 2: the book.** In `book/src/coverage-scope.md`: replace the description of the
-  resolution rules with design Part 2's table, the item rules, the `use` rule, the package rule
-  and the target rule. Say that the diff starts at the map's tree. Replace the reasons and full
-  inputs with design Interfaces'. Say that a production change no rule narrows runs its package
-  and its dependents, so package boundaries decide how much such a change runs, and that a
-  test-only change reaches only its own test target. Say that a
-  file no crate root reaches runs every mutant, and that a consumer leaves out of the diff the
-  paths it has shown no test reads. Remove what it says of `rust-src`, of a renamed function, and
-  of fixtures that bundle many types. Give the residuals of design Part 2, What the rule does not
-  see. Name no consumer.
+  resolution rules with design Part 2's table, the body rule, the target rule and the package
+  rule. Say that the diff starts at the map's tree. Replace the reasons and full inputs with design
+  Interfaces'. Say that a production change outside a body runs its package and its dependents,
+  so package boundaries decide what such a change costs. Say that a test-only change reaches only
+  its own test target, that a file no crate root reaches runs every mutant, and that a consumer
+  leaves out of the diff the paths it has shown no test reads. Remove what it says of `rust-src`,
+  of a renamed function, and of fixtures that bundle many types. Give the residuals of design
+  Part 2, What the rule does not see. Name no consumer.
 - [ ] **Step 3: commit.**
 
 ```
-git commit -m 'Describe how a change is scoped by what it can reach' -- NEWS.md book/src/coverage-scope.md
+git commit -m 'Describe how a change is scoped by its body, its test target or its package' -- NEWS.md book/src/coverage-scope.md
 ```
 
 ---
 
-## Task 28: measure the scoped selection on rbp's last 20 code pull requests (Batch N)
+## Task 30: measure the rule on rbp's last 20 code pull requests (Batch Q)
 
-**Why.** The decision trades selection width for soundness. Before rbp's Phase B rests on it, the
-orchestrator wants the width measured (design, What the inversion costs). Design Measured 25
-predicts from the diffs alone that 2 of the 20 scope on `core`. This task measures with maps what
-the diffs cannot show: the size of each scoped and target-rule selection. Every command runs in the
-`jast-platform` checkout or a scratch worktree of it, never in this fork's tree.
+**Why.** Design Measured 25 predicts from the diffs alone that `core` runs full on all 20 whole
+merges, and that each merge's test side takes the target rule. A map can confirm the first once.
+Only a map can show the second: how much of `core` a target-rule selection runs. Every command runs
+in the `jast-platform` checkout, which stays read-only, or in a scratch copy of it. Design Open
+question 15 asks Kane to confirm one map per machine class. If he asks for a map per merge, Steps 4
+to 6 repeat per merge, newest first.
 
 - [ ] **Step 1: the binary.** Build this branch once and install it to a scratch root, so rbp's
   installed fork stays as it is:
   `cargo install --path ~/repos/cargo-mutants-wt-cvs --locked --root /tmp/cvs-measure`. Every
   command below calls `/tmp/cvs-measure/bin/cargo-mutants mutants`.
-- [ ] **Step 2: the pull requests.** In `jast-platform`, list first-parent merges of
-  `origin/main` whose diff changes a `.rs` file, newest first, and keep 20. This is design
-  Measured 23's loop. Record each merge M, its base B = `M^1`, and its number.
-- [ ] **Step 3: rbp's triggers first.** For each M, apply rbp decision 7's full triggers to
-  `git diff --no-renames --name-only B M`. A merge that hits one runs full in rbp whatever the
-  fork does: record it as `full (rbp trigger: <path>)`, and do not measure it further.
-- [ ] **Step 4: the diff the fork reads.** The diff starts at the map's tree (design, Two trees).
-  Step 5 builds the map at B, so write `git diff --no-renames B M -- . <exclusions>` to
-  `pr-<n>.diff`. A map taken from another commit C needs `git diff C M` instead, or the run is
-  `base_differs`. The exclusions are the
-  provisional list of Open question 8: `':(exclude)docs/**' ':(exclude)**/*.md'
-  ':(exclude).github/**' ':(exclude).claude/**'`. Record the list beside the results: it is
-  rbp's to settle, and a different list changes the result.
-- [ ] **Step 5: a map at B.** In a scratch worktree at B, with Docker's `dev-db` and `dev-s3` up
-  as `just mutants` needs them, run the `core` invocation from `scripts/mutants-invocations.sh`
-  with `--test-selection=coverage` and `-o /tmp/cvs-measure/map-<n>`. It writes
-  `/tmp/cvs-measure/map-<n>/mutants.out/coverage.json`. Check `df -h /System/Volumes/Data` before
-  each, and stop under 12 GiB. Remove the worktree with `git worktree remove` when its map is
-  written. Kane answered Open question 10: measure both on his machine and in CI. A map scopes a
-  run only on its own OS and architecture (`machine_differs`), so count each map in Step 6 on the
-  machine class that built it: a Mac map on the Mac, a CI map in the same CI job. The CI job runs
-  Postgres and versitygw as service containers, because `core` runs with `pg-tests,s3-tests`.
-- [ ] **Step 6: count.** In a scratch worktree at M:
+- [ ] **Step 2: settle the pathspec first.** A path left out of the diff must be one no test reads
+  (design Open question 8). In `jast-platform` at the newest merge M, list what rbp's Rust code
+  names under `scripts/` and `infra/`:
+  `grep -rnoE '"[^"]*(scripts|infra)/[^"]*"' --include='*.rs' apps packages | sort -u`. Decide
+  each path under `scripts/` and each file under `infra/` that one of the 20 merges changes:
+  - a path a test names, such as `infra/ploi/api-env.keys`, stays in the diff;
+  - a directory a test names, or a path a test builds at run time, stays in the diff;
+  - `docs/`, `**/*.md`, `.github/` and `.claude/` leave the diff when the same search finds no
+    test that reads them.
+
+  Record the list and the search beside the results. It is rbp's to approve, and a different list
+  changes the result.
+- [ ] **Step 3: predict.** For each of the 20 merges, from `git diff --no-renames --name-only B M`
+  with the pathspec applied: a build input or rbp decision 7's full trigger, a file outside every
+  package that the pathspec keeps, or neither. Record the test targets each merge's test-only
+  lines touch: a file under `tests/` is its own target and any target that reaches it; a line in a
+  `#[cfg(test)]` module of `src/` is its library's or binary's unit-test target. Name the throwaway
+  script that reads them, kept with rbp's notes as Measured 17's scripts are.
+- [ ] **Step 4: one map.** Take B as the newest merge's first parent. Write a scratch copy of B with
+  `git archive B | tar -x -C /tmp/cvs-measure/tree-b`. Do not use `git worktree add`: it writes to
+  `jast-platform`'s `.git`. With Docker's `dev-db` and `dev-s3` up as `just mutants` needs them,
+  run the `core` invocation from `scripts/mutants-invocations.sh` there, with
+  `--test-selection=coverage` and `-o /tmp/cvs-measure/map-b`. Check `df -h /System/Volumes/Data`
+  first, and stop under 12 GiB. Record each selection's `complete` flag:
+  `jq '[.selections[] | {key, complete}]' /tmp/cvs-measure/map-b/mutants.out/coverage.json`.
+- [ ] **Step 5: the predicted-full control.** In a scratch copy of the newest merge M, run:
 
 ```
-/tmp/cvs-measure/bin/cargo-mutants mutants --list --json --in-diff pr-<n>.diff \
-  --base-coverage /tmp/cvs-measure/map-<n>/mutants.out/coverage.json <the core arguments> \
-  | jq '{selected: length, by_reason: (group_by(.selection_reason.kind) | map({(.[0].selection_reason.kind): length}) | add), first_package: (map(select(.selection_reason.kind == "package")) | .[0].selection_reason)}'
+/tmp/cvs-measure/bin/cargo-mutants mutants --list --json --in-diff pr-m.diff \
+  --base-coverage /tmp/cvs-measure/map-b/mutants.out/coverage.json <the core arguments> \
+  | jq '{selected: length, by_reason: (group_by(.selection_reason.kind) | map({(.[0].selection_reason.kind): length}) | add), first: .[0].selection_reason}'
 /tmp/cvs-measure/bin/cargo-mutants mutants --list --json <the core arguments> | jq length
 ```
 
-- [ ] **Step 7: stop early when it is decided.** Measure newest first. After five, if every one is
-  `full` or `package` over `backend-core`, stop: the selection is the whole `core` invocation on
-  each, and more maps cannot change that. Otherwise measure all 20.
-- [ ] **Step 8: record design Measured 26.** One row per pull request: its number, M, the mode
-  (`scoped`, `full` with its input, or the rbp trigger), the scoped count, the full count, their
-  ratio, the counts by reason, and the first `package` reason's package and cause. Below it: the
-  median and the largest ratio, how many ran full, and how many ran `backend-core` whole. Give the
-  commands, the exclusions, the fork commit and the `jast-platform` commit. Name the harness as a
-  script kept with rbp's notes, as Measured 17's scripts are, with its inputs. The durable
-  finding is the ratio and the counts of modes, not the seconds.
+  `pr-m.diff` is `git diff --no-renames B M -- . <the pathspec's exclusions>`. Expected: every
+  mutant, by a full input or by `package` over `backend-core`. Any other result is a finding:
+  stop and report it before Step 6.
+- [ ] **Step 6: the test side.** For each merge, newest first, write a diff from B that changes one
+  line of test-only code in each target Step 3 recorded for it. A new `#[test] fn probe() {}` in
+  the target's own test module, or in its `tests/` file, is enough: the target rule selects the
+  same mutants whatever the test-only change is. Apply it in a scratch copy of B, and run Step 5's
+  two commands with that diff. Record the selected count against the full population, and the
+  counts by reason. Merges with the same targets share one diff.
+- [ ] **Step 7: both machine classes.** Kane answered Open question 10: measure on his machine and
+  in CI. A map scopes a run only on its own OS and architecture (`machine_differs`), so run Steps
+  4 to 6 again in CI, with every `--list` in the same job that built its map. The CI job runs
+  Postgres and versitygw as service containers, because `core` runs with `pg-tests,s3-tests`.
+  The job lives in `jast-platform`, so its workflow is that repository's change: the orchestrator
+  asks Kane before it is written.
+- [ ] **Step 8: record design Measured 27.** The pathspec and its search. The control's mode. One
+  row per merge: its number, M, the targets its test side touches, and that selection's count
+  against the full population. Below it: each selection's `complete` flag, each map's machine
+  class, the fork commit, the `jast-platform` commit, and the commands. The durable finding is the
+  ratio per target and the ordering of the targets, not the seconds. Correct design Open question
+  15's recommendation in place if the measurement shows it wrong.
 - [ ] **Step 9: commit.** Delete `/tmp/cvs-measure` by its literal path when the counts are
   recorded.
 
 ```
-git commit -m 'Record the scoped selection on rbp'"'"'s last code pull requests' -- docs/work/coverage-scope/design.md
+git commit -m 'Record the target rule'"'"'s selection on rbp'"'"'s last code pull requests' -- docs/work/coverage-scope/design.md
 ```
 
 ---
 
-## Task 29: the whole gate, and `impl.md` (Batch O)
+## Task 31: the whole gate, and `impl.md` (Batch R)
 
-- [ ] **Step 1: the gate.** Task 20 Step 4's lines, at the tree of Task 28's commit. Quote the
+- [ ] **Step 1: the gate.** Task 20 Step 4's lines, at the tree of Task 30's commit. Quote the
   counts. The mutation line cannot finish on the shared machine (`impl.md`, The partial mutation
-  run). Run instead Task 25 Step 3's line over `git diff abf4e31`, and say so.
-- [ ] **Step 2: `impl.md`.** Add a row per commit of Tasks 24 to 28 to What shipped, the gate
+  run). Run instead Task 27 Step 3's line over `git diff abf4e31`, and say so.
+- [ ] **Step 2: `impl.md`.** Add a row per commit of Tasks 24 to 30 to What shipped, the gate
   counts, and each answered miss. Fold each execution finding into the task that owns it, as a
   Departures table, and list the ones that change the design in Execution findings.
 - [ ] **Step 3: commit.**
 
 ```
-git commit -m 'Record the inversion'"'"'s gates and findings' -- docs/work/coverage-scope/impl.md docs/work/coverage-scope/plan.md
+git commit -m 'Record the reduced rule'"'"'s gates and findings' -- docs/work/coverage-scope/impl.md docs/work/coverage-scope/plan.md
 ```
 
 ---
 
-## Task 30: the pull request (Batch O)
+## Task 32: the pull request (Batch R)
 
 - [ ] **Step 1: push.** `git push omnith feat/cvs-2-coverage-scope`.
 - [ ] **Step 2: the body.** Rewrite pull request 5's body with
   `gh pr edit 5 --repo Omnith/cargo-mutants --body-file <body>`, under jast-platform's rules for
   a pull request description, which the dispatch carries: one sentence on what it does, a table of
   what landed, a table of what was found, one line per defect, and the review focus as paths. The
-  focus is `src/scope/resolve.rs`, `src/scope/select.rs`, `src/scope/tree.rs`,
+  focus is `src/scope/rules.rs`, `src/scope/select.rs`, `src/scope/tree.rs`,
   `src/coverage_map.rs` and `src/scope/mod.rs`. Link the design's decision rather than restating
   it.
 - [ ] **Step 3: reviews.** The orchestrator dispatches a code and architecture review and then an
   adversarial review over `git diff abf4e31..`, as Task 22 Step 2 does. The adversarial prompt
-  names the three earlier reviews and says each was satisfied with a selector that failed open.
-  Fold every verified CRITICAL, HIGH and MEDIUM finding, then run Task 29 Step 1 again.
+  says that five earlier reviews were each satisfied with a selector that failed open. Fold every
+  verified CRITICAL, HIGH and MEDIUM finding, then run Task 31 Step 1 again.
 - [ ] **Step 4:** Task 22 Step 3 (merge, with Kane's word) and Task 23 follow.

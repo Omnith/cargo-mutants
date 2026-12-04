@@ -342,11 +342,39 @@ reproduce in the single-file form the probe used.
 **None is folded as a fix of its own.** Kane decided on 2026-12-03 to invert the selector's
 default instead: scope precisely only an edit wholly inside a function body, and run the package
 and its dependents for any other change. Design, Approach, Decision, 2026-12-03, holds the
-decision, its reason and what it costs rbp. Plan Tasks 24 to 30 build it.
+decision, its reason and what it costs rbp. Plan Tasks 24 to 32 build it, as the decision of
+2026-12-04 reduced it (below). **This said Tasks 24 to 30, for the plan that the reduction
+replaced.**
 
 **The adversarial review of `d013e25`, folded into the design on 2026-12-03.** HIGH 1, coverage at
 C used as coverage at B, and HIGH 2, a test added selects its package, are the design's second
-decision and plan Task 24 Steps 3a to 10. Its MEDIUM and LOW findings land as the plan's table
-under The inversion says. Design Measured 25 measured the rule on rbp's last 20 code merges, from
-the diffs alone: it scopes `core` on 2, and no merge's test-only changes reach the package rule.
-No code changed.
+decision. Plan Task 26 holds their regression tests now. Its MEDIUM and LOW findings land as the
+plan's tables under The inversion and its reduction say. Design Measured 25 measured that rule on
+rbp's last 20 code merges, from the diffs alone: it scoped `core` on 2. No code changed. **This
+said plan Task 24 Steps 3a to 10, for the plan that the reduction replaced.**
+
+## The fifth review, and the reduction
+
+A review of `557b6e2`, the design and plan of the second decision, found six HIGH holes on
+2026-12-04. Each sat in a rule that narrowed the package rule for production code. The test-only
+rule had none.
+
+| Finding | The hole |
+|---|---|
+| H1 | an added or removed private `use` of a trait marked nothing. A probe moved `w.len()` from `Vec::len` (3) to `Len::len` (99) |
+| H2 | the `use` rule missed non-function items, such as `const LIMIT = FACTOR * 2` |
+| H3 | a `const` that feeds a `const fn` got a body mark that reaches no test |
+| H4 | an added private item that a tree macro resolves by name at its call site |
+| H5 | the edition-2024 `#[unsafe(no_mangle)]` was not detected: `syn` reports the path `unsafe` |
+| H6 | an item-position `include!` was outside the private scope |
+
+It also raised M1 to M4 and L3 to L5. The plan's table under The inversion and its reduction says
+where each went.
+
+**Kane's decision, 2026-12-04: build the test-only rule only.** Design Measured 25 showed the
+production-side rules bought 2 or 3 of rbp's last 20 code merges: R gives 18 `core`-full merges,
+or 17 corrected for `62ee212a`, and column T gives 20. The rule is now four parts: the body rule,
+the target rule, the package rule, and full (design, Approach, Decision, 2026-12-04). The item,
+`use` and doc rules, the name search and item identity by text are deleted from the design and the
+plan. None of them was built. The plan's Tasks 24 to 27 build the reduced rule in four dispatches.
+Design Measured 26 holds the new tests' REDs at `557b6e2`. No code changed.
