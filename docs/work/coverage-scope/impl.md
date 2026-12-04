@@ -663,3 +663,144 @@ At the tree of `f6c2e25`, on 2026-12-04, with 15 GiB free.
 | `cargo nextest run --all-features --test-threads 2 --no-fail-fast` | 779 passed, 3 skipped (`#[ignore]`d), 0 failed, 2 slow. `SKIPPED` 0. 779 is Task 25's 776 with `scope::select::test::` at 15 tests, where it had 12. The integration and verdict tests were replaced one for one. No test failed under load |
 
 The whole suite ran twice. The first run, before the mutation answers, gave the same counts.
+
+## Task 27: delete what the reduction leaves dead
+
+Batch O, on 2026-12-04, on Task 26's tree at `ef6ff95`.
+
+| Change | Commit |
+|---|---|
+| Delete `resolve.rs`, `callers.rs`, `foreign.rs`, `displace.rs`, `typename.rs`, `paths.rs` and `lines.rs`, every item only they read, and every bridge allow. Delete the body rule's lookup by extent (Open question 18). Replace the outside-package reader test with the dependents reader test | `5a09221` |
+
+`git grep -n "coverage-scope bridge" -- src` prints nothing. The phrase stays in `plan.md` and in
+this file, where the tasks name the gate.
+
+`git diff --stat ef6ff95..HEAD -- src` reports 15 files changed, 134 insertions and 5,414 deletions: 5,280 lines fewer.
+
+### What went
+
+| Where | Deleted |
+|---|---|
+| files | `resolve.rs`, `callers.rs`, `foreign.rs`, `displace.rs`, `typename.rs`, `paths.rs`, `lines.rs`, with their 37 unit tests |
+| `scope/mod.rs` | the seven `mod` items and `pub(crate) use foreign::ForeignNames`. `Because`, `Probed`, `PROBED`, `sysroot`. `Reason::ChangedSinceMap`, `Displaced` and `NewlyViable`. `ScopeRecord::method_callers` and `ScopeReport::method_callers`. `Packages::depended_on` and `outside`. `WorkspacePackages::foreign_dirs` and `outside`, and `overriding_paths`. The argument of `WorkspacePackages::packages`. The 15 `FullInput` variants the plan lists, and their `kind` arms |
+| `scope/tree.rs` | `Item`, `ItemKind`, `MacroItem`, `Emits`, `TypeDef`, `UseBinding`, `Refers` and `impl Item`. `IndexedFile`'s `items`, `cfg_lines`, `module`, `types` and `uses`, and `IndexedFile::krate`. `Tree::reaches`, `item_at`, `item_by_path`, `items`, `in_cfg`, `line`, `types`, `type_by_path`, `uses`, `file_module`, `files_under`, `crate_of` and `package_of`. The indexer's `items`, `cfg_lines`, `types`, `uses`, `fn_depth` and `self_types`, its `record`, `named`, `type_def` and `inner_attributes`, and the 21 visitor overrides that only recorded items or `cfg` lines. The free functions `idents`, `paths`, `calls`, `field_paths`, `value`, `derive_names`, `use_bindings`, `type_segments`, `FieldDeserialize`, `deserializes`, `DESERIALIZERS`, `emits`, `Emitted`, `derived_items`, `bindable_name`, `is_meta_attribute`, `fragment`, `head_ident` and `use_renames`. The `tests` directory check, which built the old `test` flag |
+| `scope/literals.rs` | `Literal`, `Literal::names` and `literals`. The module doc now says what the file holds |
+| `scope/diff.rs` | `Changes::replaced` and its test `an_inserted_line_replaced_the_base_lines_its_run_of_changes_deleted` |
+| `scope/select.rs` | the lookup by extent in `map_functions`, and its `lines` argument |
+| `scope/test_util.rs` | `resolved`, `resolved_with`, `resolved_probed`, `NOT_PROBED`, `default_foreign` and `resolve_both`, and their imports |
+| `schemata/mod.rs` | the two `method_callers: None` lines in the tests |
+
+**No kept code reads a built-in list.** `BUILT_IN` in `typename.rs` had one reader, `macro_read`,
+which the reduced rule deleted. `git grep -n -i "built.in\|builtin" -- src` names no list after
+the deletion. So nothing moved.
+
+`similar` stays where it is. `src/mutant.rs` uses it outside the tests, so `Cargo.toml` and
+`Cargo.lock` are unchanged.
+
+### Tests
+
+| Test | RED | GREEN |
+|---|---|---|
+| `scope::test::every_member_that_depends_on_a_package_directly_or_not_is_its_dependent`, the plan's | `error[E0061]: this method takes 1 argument but 0 arguments were supplied`, at `src/scope/mod.rs`, as predicted. After Step 2 it passed at once, as predicted. With `with_dependencies` stopped after one hop by a hand edit: `left: Some({"mid"})`, `right: Some({"mid", "top"})`, the `leaf` assertion | passes, the edit reversed |
+
+Two kept tests read a deleted accessor, and now read a kept one.
+
+| Test | Change | Reason |
+|---|---|---|
+| `scope::tree::test::only_files_a_crate_root_reaches_are_indexed_and_an_unreachable_one_may_fail_to_parse` | drops `assert!(!tree.reaches("src/orphan.rs"))` | `Tree::reaches` is dead. The function list beside it already asserts that `src/orphan.rs`'s `c` is not indexed |
+| `scope::tree::test::a_file_a_map_names_keeps_the_module_a_crate_root_gives_it` | `tree.crate_of("src/pack.rs")` becomes `tree.roots_of("src/pack.rs")`, which names `["p"]` | `Tree::crate_of` is dead. `roots_of` is what the rules read |
+
+### Departures
+
+| The plan says | The code does | Why |
+|---|---|---|
+| keep `Tree::functions`, `crate_of`, `reaches` and `line` | `crate_of`, `reaches` and `line` are deleted. `functions` is under `#[cfg(test)]` | none of the four has a reader outside the tests. `build_map` reads `function_at`. `functions` lists the whole index for five `tree.rs` tests, as `Cause::kind` and `Reason::rendered` serve the selection tests |
+| delete `type_name` | kept | `visit_item_impl` builds a function's path segment `<Square as Shape>` from it, and `build_map` writes that path |
+| `literals.rs`, `select.rs`, `tree.rs`, `mod.rs`, `test_util.rs`, `schemata/mod.rs`, `list.rs` | `diff.rs` too. `list.rs` is unchanged | `Changes::replaced` had one reader, `resolve.rs`. `list.rs` names no deleted item |
+| `functions_in(file, module)` stays | `functions_in(file)` | its one caller, `Rules::base_function`, passes `""`, for which the module filter is always true |
+| `with_dependencies(names)` | `with_dependencies(name)` | its one caller passes one name |
+
+**Changes that keep the outcome.** Each has a one-line reason.
+
+| Change | Reason |
+|---|---|
+| each deleted item and file | nothing outside the deleted code and the tests deleted with it read it. The compiler named each one once its reader went |
+| the indexer's visitor overrides that only recorded an item | each called the default `syn::visit` walk after the record. The default `Visit` method does the same walk |
+| `visit_item_mod` reads `node.content.is_some()` where it bound the braces | the braces were read only by `record` |
+| `visit_item_impl` and `visit_item_trait` keep `within` and the walk, and drop `record`, `self_types` and `inner_attributes` | the namespace segment is what `FnItem::path` reads. The rest built `Item`s |
+| `Indexer::function` drops `self_type`, the `test` flag, the call scan, the field scan and the `Item` it pushed | only `ItemKind::Function` read them |
+| `visit_item_macro` inserts a `macro_rules!` name under the same guard, and drops the `Item` | `macro_names` is all `place` reads from it |
+| `map_functions` without the lookup by extent | changes the outcome, by the orchestrator's answer to Open question 18. A function the map holds no record of by path takes the package rule, which selects more, never less |
+| `functions_in` and `with_dependencies` lose a parameter | a narrowing to the one value their one caller passes |
+| `literals.rs`'s module doc | the file no longer resolves a file by the literals that name it |
+
+### Open questions 18 and 19
+
+**Open question 18 is answered and done.** The design records the orchestrator's answer and that
+this task deleted the fallback. Part 2's body rule now says the lookup is by path, and that it
+said otherwise until this task.
+
+**Open question 19 is not done, and this task stopped on it as the dispatch asked.** The
+orchestrator's answer was conditional: make `wanted_test` stop collecting new tests, if no
+selection decision reads coverage from a new test. One does. `scoped_plan` builds each mutant's
+plan from the collected tests that execute it, and for a mutant with no map record or a `none`
+plan those tests are the whole plan. The probe: `wanted_test` returning `false` for a test the map
+does not list, by a hand edit, then
+`coverage_scope_run_collects_coverage_only_for_changed_new_and_marked_tests_in_coverage_scope_tree`.
+It failed at `tests/main.rs:5764`, collection `tests` 1 where it asserts 2. Its report showed each
+of the four `add` mutants with `selected_tests` 1, where the test asserts 2: the new
+`add_large_numbers` left their plans. The edit is reversed. `wanted_test`, the test and its name are
+unchanged. The design's Open question 19 holds the finding, and corrects its own claim that the
+collection "never" costs a kill. Open question 17 stays open, as Task 26 recorded it.
+
+### Targeted mutation run
+
+The regex names every kept function this task changed: the indexer and its visitors in
+`src/scope/tree.rs`, `Tree::parse`, `Tree::functions_in`, `WorkspacePackages`'s methods,
+`scope_mutants`, `ScopeRecord::report`, `Reason::kind`, `FullInput::kind` and `map_functions`.
+It ran with CI's flags and the unit tests only, with cargo-mutants `27.1.0+omnith.3`:
+
+```
+cargo mutants -vV --re 'src/scope/tree\.rs:.*(Tree::parse|Tree::functions_in|Indexer|visit_)|WorkspacePackages::|scope_mutants|ScopeRecord::report|Reason::kind|FullInput::kind|map_functions' \
+  --timeout=500 --build-timeout=500 --exclude=windows.rs --exclude=console.rs -o <dir> \
+  -- --bin cargo-mutants
+```
+
+| Run | Mutants | Caught | Missed | Unviable | Timeouts |
+|---|---|---|---|---|---|
+| First, on the deletion | 115 | 88 | 9 | 18 | 0 |
+| `--re 'Reason::kind'`, after the report test | 2 | 2 | 0 | 0 | 0 |
+| `--re 'WorkspacePackages::read'`, with `-- --test main coverage_scope_list_runs_a_proc_macro_s_package_and_its_dependents_in_schemata_compile_time_dependency_tree` | 3 | 2 | 0 | 1 | 0 |
+
+Every `select.rs` `map_functions` mutant was caught. The lookup by extent and its three misses
+from Task 26 are gone with the code.
+
+**The 9 misses of the first run, and each answer:**
+
+| Mutant | Answer |
+|---|---|
+| `Reason::kind` → `""` and `"xyzzy"` | a wire field: `scope.selected_by_reason` in `schemata.json` keys its counts by this method, and no test read it. Task 24 left it for after Task 26. The new test below compares each key with the `kind` serde writes for the same reason. Both mutants are caught |
+| `WorkspacePackages::read`: `\|=` as `&=` on `proc_macro`, and `\|\|` as `&&` on `proc_macro \|\| compile_time_names.contains(&name)` | older code (`a422396`), not changed here. Soundness: a proc-macro's package must be compile-time. Only the integration test reads a real proc-macro workspace, and it catches both, as the third run shows |
+| `visit_item_mod`: `self.mod_dirs.len() == 1` → `!=` | older (`e27612c`): a `#[path]` inside an inline module. Task 24 recorded it. This task changed no operator in it |
+| `schemata/coverage/collect.rs`: `map_functions` → `Ok(vec![])` and `Err`, and `delete !` twice | the regex's `map_functions` also names this function, which this task did not change. Not this task's. Left as found |
+
+| Test | RED | GREEN |
+|---|---|---|
+| `scope::test::the_report_counts_selected_mutants_by_the_kind_each_reason_serializes_as` | passed at once, because the code was there. With `Reason::Unreached`'s arm as `"xyzzy"` by a hand edit: `left` held `"xyzzy": 1` | passes, the edit reversed |
+
+The suite count below includes it.
+
+### Gates
+
+At the tree of `5a09221`, on 2026-12-04.
+
+| Gate | Result |
+|---|---|
+| `cargo fmt --all --check` | clean |
+| `cargo clippy --all-targets --all-features -- -D warnings`, rustc 1.100.1, with a source file touched first | clean |
+| `cargo +1.88 check --all-targets`, and with `--all-features`, each after a touch | clean, 0 warnings |
+| `cargo nextest run --all-features --test-threads 2 --no-fail-fast` | 742 passed, 3 skipped (`#[ignore]`d), 0 failed, 2 slow. `SKIPPED` 0. 742 is Task 26's 779, less the 38 tests this task deleted (34 in `resolve.rs`, 2 in `foreign.rs`, 1 in `lines.rs`, 1 in `diff.rs`), plus the report test. The dependents reader test replaced the outside-package test one for one. A run before the report test gave 741. No test failed under load |
+
+Disk fell below 12 GiB three times. `cargo clean` on this worktree ran before the first whole
+suite and before the first mutation run. The second and third mutation runs started at 9.4 GiB
+before a clean, which broke the dispatch's rule. The clean ran after them.

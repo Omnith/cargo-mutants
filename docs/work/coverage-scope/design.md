@@ -1409,8 +1409,9 @@ a line of a nested function's body to the nested function's own body rule. The d
 2026-12-04 withdrew that:** a nested function can carry a linker attribute, and telling which ones
 do needs a list.
 
-**The body rule.** The function's tests at C are marked: the map's records of it by path, else by
-extents that overlap its lines at the base, which are its lines at C. Each marked test selects every
+**The body rule.** The function's tests at C are marked: the map's records of it by path. **This
+rule also found records by extents that overlap the function's base lines. Open question 18 removed
+that lookup:** no map `build_map` writes reaches it. Each marked test selects every
 mutant whose plan holds it (`test`). A `none`-plan mutant inside the function is selected
 (`unreached`). An `all`-plan mutant of a selection the mark found is selected (`unplanned`). A body
 mark carries the function's own base lines, so two functions with one path in one file never share
@@ -1796,15 +1797,31 @@ each a change outside a function body, so the package rule takes them.
    mutation run left four mutants of the fallback missed, because no selection test can reach
    it with a map `build_map` would write. **Recommendation:** delete the fallback in Task 27. A
    function the map then finds by no path takes the package rule (`unknown_function`), which
-   selects more, never less. Owner: the orchestrator.
+   selects more, never less. Owner: the orchestrator. **Answered by the orchestrator,
+   2026-12-04: delete the fallback.** Plan Task 27 deleted it. `map_functions` finds records by
+   path only.
 19. **Step (c) still collects new tests.** Part 6 says step (c) collects only the tests a body
    mark reaches, and withdrew the collection of changed and new tests on 2026-12-04.
    `wanted_test` in `src/schemata/mod.rs` still collects every test the map does not hold. After
    plan Task 26, `coverage_scope_run_collects_coverage_only_for_changed_new_and_marked_tests_in_coverage_scope_tree`
    passes unchanged: a new test in `app/src/lib.rs` is collected, beside the marked
-   `add_small_numbers`. It costs collection time and never a kill. No plan task changes it.
+   `add_small_numbers`. No plan task changes it. **This said the collection costs time and never
+   a kill. That was wrong:** the answer below shows a plan that reads it.
    **Recommendation:** decide whether step (c) keeps the new tests, then make the code, the test's
-   name and Part 6 say the same. Owner: the orchestrator.
+   name and Part 6 say the same. Owner: the orchestrator. **Answered by the orchestrator,
+   2026-12-04: make the code agree with Part 6, if no selection decision reads coverage from a new
+   test.** Plan Task 27 checked that first, and one does. So the code is unchanged, and this
+   question stays open. `scoped_plan` in `src/schemata/mod.rs` builds a mutant's plan from the
+   collected tests that execute it. For a mutant with no map record, or with a `none` plan, the
+   collected tests are its whole plan. A new function with a new test is that case. Read from the
+   code, not run: without the new test the plan is `uncovered`. The narrowed baseline runs only
+   map plan tests, with `--exact`, so `ran_in_baseline` is false. With
+   `CARGO_MUTANTS_COVERAGE_CONFIRM` at its default, `reached`, the run then reports the mutant
+   missed without running a test. Probed on Task 27's tree: with
+   `wanted_test` returning `false` for a test the map does not list, the four `add` mutants of
+   the test above run 1 selected test, not 2. The new `add_large_numbers` leaves their plans.
+   Part 6 step (c)'s claim that a narrow collection "costs time and never a kill" holds only for
+   mutants whose plan at C is a list of tests. Owner: the orchestrator.
 
 ## Dependencies
 
