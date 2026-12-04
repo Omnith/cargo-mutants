@@ -78,6 +78,43 @@ pub(crate) fn unified(path: &str, base: &str, head: &str) -> String {
         .to_string()
 }
 
+/// The head of `base` with `from` replaced once by `to`. A `from` that `base` does not
+/// hold would leave the head equal to the base, so it panics.
+pub(crate) fn edited(base: &str, from: &str, to: &str) -> String {
+    assert!(base.contains(from), "{from:?} is not in the base");
+    base.replacen(from, to, 1)
+}
+
+/// Owned files as the selection helpers take them.
+pub(crate) fn as_refs<'f>(files: &'f [(&'f str, String)]) -> Vec<(&'f str, &'f str)> {
+    files
+        .iter()
+        .map(|(path, text)| (*path, text.as_str()))
+        .collect()
+}
+
+/// The change from the files `base` to the files `head`: every path either one names,
+/// diffed as `git diff` writes it.
+pub(crate) fn diff_of(base: &[(&str, &str)], head: &[(&str, &str)]) -> Changes {
+    let text_of = |files: &[(&str, &str)], path: &str| {
+        files
+            .iter()
+            .find(|(p, _)| *p == path)
+            .map_or("", |(_, text)| *text)
+            .to_owned()
+    };
+    let paths = base
+        .iter()
+        .chain(head)
+        .map(|(path, _)| *path)
+        .collect::<BTreeSet<_>>();
+    let diff = paths
+        .iter()
+        .map(|path| unified(path, &text_of(base, path), &text_of(head, path)))
+        .collect::<String>();
+    Changes::parse(&diff).unwrap()
+}
+
 /// Resolve the change from the tree `base` to the tree `head`, with the method names of
 /// a typical `std` as foreign, and no macro coverage probed.
 pub(crate) fn resolved(base: &[(&str, &str)], head: &[(&str, &str)]) -> Resolution {
@@ -123,22 +160,11 @@ fn resolve_both(
     foreign: &ForeignNames,
     probed: Probed,
 ) -> Resolution {
-    let text_of = |files: &[(&str, &str)], path: &str| {
-        files
-            .iter()
-            .find(|(p, _)| *p == path)
-            .map_or("", |(_, text)| *text)
-            .to_owned()
-    };
-    let paths = base
-        .iter()
-        .chain(head)
-        .map(|(path, _)| *path)
-        .collect::<BTreeSet<_>>();
-    let diff = paths
-        .iter()
-        .map(|path| unified(path, &text_of(base, path), &text_of(head, path)))
-        .collect::<String>();
-    let changes = Changes::parse(&diff).unwrap();
-    resolve(&tree(base), &tree(head), &changes, foreign, &probed)
+    resolve(
+        &tree(base),
+        &tree(head),
+        &diff_of(base, head),
+        foreign,
+        &probed,
+    )
 }

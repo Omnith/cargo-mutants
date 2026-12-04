@@ -106,10 +106,6 @@ pub(crate) enum Reason {
 /// `target` reason.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-#[allow(
-    dead_code,
-    reason = "coverage-scope bridge: Task 25's resolver builds it"
-)]
 pub(crate) enum Cause {
     /// A line that holds a token outside every function body: a signature, an attribute
     /// or a doc comment, an item, a field, a `use`, a `mod`, or a macro's definition or
@@ -262,10 +258,6 @@ pub(crate) enum FullInput {
     /// A changed file that is not a build input, and that no crate root of a workspace
     /// member reaches: a file that is not Rust, a `.rs` fixture, or a file of a package
     /// outside the workspace. A test can build its path at run time.
-    #[allow(
-        dead_code,
-        reason = "coverage-scope bridge: Task 25's resolver builds it"
-    )]
     UnreachedFile { file: String },
     /// The diff's base side is not the map's tree at `line` of `file`: a line whose hash
     /// differs, or a file the trees index that the map does not name (`line` 0). The diff
@@ -988,6 +980,20 @@ pub(crate) const PROBED: Probed = Probed {
     macro_at_invocation: false,
     macro_at_definition: true,
 };
+
+/// A package directory from the tree root as a reason names it, with `.` for the root
+/// package's empty directory.
+#[allow(
+    dead_code,
+    reason = "coverage-scope bridge: Task 26's selection stores it in its reasons"
+)]
+fn display_dir(dir: &Utf8Path) -> String {
+    if dir.as_str().is_empty() {
+        ".".to_owned()
+    } else {
+        dir.to_string()
+    }
+}
 
 impl Cause {
     /// The `kind` it serializes as.

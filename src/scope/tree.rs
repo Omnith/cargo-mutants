@@ -34,19 +34,11 @@ pub(crate) struct Tree {
     files: BTreeMap<Utf8PathBuf, IndexedFile>,
     crates: Vec<CrateRoot>,
     /// The names that a `macro_rules!` in an indexed file defines.
-    #[allow(
-        dead_code,
-        reason = "coverage-scope bridge: Task 25's resolver reads it through `Tree::macro_names`"
-    )]
     macro_names: BTreeSet<String>,
 }
 
 /// Where a line of a file sits, as the scope rules read it (design, Part 2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(
-    dead_code,
-    reason = "coverage-scope bridge: Task 25's resolver reads it"
-)]
 pub(crate) enum Place<'t> {
     /// The line holds no token: it is blank, or holds only a comment that is not a doc
     /// comment.
@@ -87,25 +79,13 @@ struct IndexedFile {
     test_only: bool,
     /// The lines that hold a token, walked into every group with both of its delimiters,
     /// or `None` for a text that does not tokenize, whose every line holds one.
-    #[allow(
-        dead_code,
-        reason = "coverage-scope bridge: Task 25's resolver reads it through `Tree::place`"
-    )]
     token_lines: Option<BTreeSet<usize>>,
     /// The lines of each item that is test code: under `#[cfg(test)]` or
     /// `cfg(all(…, test, …))`, or with an attribute whose path ends in `test`, its
     /// attributes and doc comments included.
-    #[allow(
-        dead_code,
-        reason = "coverage-scope bridge: Task 25's resolver reads it through `Tree::place`"
-    )]
     test_items: Vec<RangeInclusive<usize>>,
     /// The files that an `include_str!`, `include_bytes!` or `include!` with a literal
     /// path names, anywhere in the file.
-    #[allow(
-        dead_code,
-        reason = "coverage-scope bridge: Task 25's resolver reads it through `Tree::includers`"
-    )]
     includes: Vec<Utf8PathBuf>,
     /// Every struct, enum, union and `type` alias outside a function's body.
     types: Vec<TypeDef>,
@@ -489,10 +469,6 @@ impl Tree {
 
     /// Where `line` of `file`, from 1, sits, or `None` for a file no crate root reaches.
     /// `macros` are the names a `macro_rules!` defines, in either tree.
-    #[allow(
-        dead_code,
-        reason = "coverage-scope bridge: Task 25's resolver calls it"
-    )]
     pub(crate) fn place(
         &self,
         file: &Utf8Path,
@@ -538,19 +514,11 @@ impl Tree {
     }
 
     /// The names that a `macro_rules!` anywhere in the tree defines, in a body or not.
-    #[allow(
-        dead_code,
-        reason = "coverage-scope bridge: Task 25's resolver calls it"
-    )]
     pub(crate) fn macro_names(&self) -> &BTreeSet<String> {
         &self.macro_names
     }
 
     /// Every crate root that reaches `file`.
-    #[allow(
-        dead_code,
-        reason = "coverage-scope bridge: Task 25's resolver calls it"
-    )]
     pub(crate) fn roots_of(&self, file: &Utf8Path) -> Vec<&CrateRoot> {
         self.files
             .get(file)
@@ -560,10 +528,6 @@ impl Tree {
 
     /// The crate roots whose code names `file` in an `include_str!`, `include_bytes!` or
     /// `include!` with a literal path, and that do not otherwise reach it.
-    #[allow(
-        dead_code,
-        reason = "coverage-scope bridge: Task 25's resolver calls it"
-    )]
     pub(crate) fn includers(&self, file: &Utf8Path) -> Vec<&CrateRoot> {
         let reaching = self
             .files
@@ -580,10 +544,6 @@ impl Tree {
     }
 
     /// The crate roots at `krates`, indexes into [`Tree::crates`].
-    #[allow(
-        dead_code,
-        reason = "coverage-scope bridge: Task 25's resolver calls it through `Tree::roots_of` and `Tree::includers`"
-    )]
     fn roots(&self, krates: impl IntoIterator<Item = usize>) -> Vec<&CrateRoot> {
         krates
             .into_iter()
@@ -775,10 +735,6 @@ impl IndexedFile {
     }
 
     /// The index in [`Tree::crates`] of each crate root that reached it.
-    #[allow(
-        dead_code,
-        reason = "coverage-scope bridge: Task 25's resolver calls it through `Tree::roots_of` and `Tree::includers`"
-    )]
     fn krates(&self) -> BTreeSet<usize> {
         self.reaches.iter().map(|by| by.krate).collect()
     }
