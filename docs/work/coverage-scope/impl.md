@@ -558,3 +558,108 @@ At the tree of `b8bef3b`, on 2026-12-04.
 Two test doc comments were reworded while the whole run was in progress. After them,
 `cargo nextest run --all-features -E 'test(/scope::/)'` passed 69 of 69, and clippy and fmt were
 clean again.
+
+## Task 26: the selection, the base check, and the switch
+
+Batch N, on 2026-12-04, on Task 25's tree at `0bc5493`.
+
+| Change | Commit |
+|---|---|
+| `select` and `select_located` take `rules::Resolution`: the base check, the body, package and target rules, then the plan reasons. `scope_mutants` calls `rules::resolve` and sets `ScopeRecord::verdict_holds`, which `map_verdict` reads. `Trees::read` parses every workspace member. `Reason::Test` loses `because` | `f6c2e25` |
+
+The bridge allows that named Task 26 are gone. `git grep -n "coverage-scope bridge: Task 26"`
+lists none. Each item the switch leaves dead carries the bridge allow, which names Task 27: the
+`mod` declarations of `resolve`, `lines`, `callers`, `displace`, `foreign`, `paths` and
+`typename`, `Because`, `Reason::ChangedSinceMap`, `Displaced` and `NewlyViable`, the `FullInput`
+variants `LaggedSpan`, `TestNotInTree`, `UnmappedPackage` and `CompileTimePackage`, `sysroot`,
+`PROBED` and `Tree::functions`.
+
+### Tests
+
+The RED column for the plan's selection tests is the run after Step 1, against Task 25's code.
+Ten failed and two passed, as the plan predicted.
+
+| Test | RED | GREEN |
+|---|---|---|
+| `a_change_outside_a_function_body_selects_every_mutant_of_its_package` | the first shape, `p11`: `left: [None, None, None]`. The loop stops there, so `p3`'s row did not run | passes |
+| `a_none_plan_mutant_beside_a_changed_signature_or_field_type_is_selected` | `s2`: `left: [None]` | passes |
+| `a_changed_file_no_crate_root_reaches_runs_every_mutant_whatever_it_is` | `fixtures/a.json`: `left: None`, `right: Some("unreached_file")` | passes |
+| `a_change_outside_a_body_selects_its_package_its_dependents_and_what_their_tests_executed` | `left: [None, None, None]` | passes |
+| `a_body_edit_of_a_function_the_map_holds_no_record_of_selects_its_package` | `left: [None, None, None]` | passes |
+| `a_map_that_names_no_file_selects_every_candidate` | `left: Some("lagged_span")`, `right: Some("base_differs")` | passes |
+| `the_diff_starts_at_the_map_s_tree_and_any_other_base_runs_every_mutant` | the first assertion, the control, passed. The second: `left: None` | passes |
+| `a_test_only_change_selects_what_its_own_target_s_tests_executed` | the first row: `left: [None, None, None, None]` | passes |
+| `a_package_mark_reaches_a_test_of_no_named_package_and_an_all_plan_beside_it` | `left: [None, None, None]` | passes |
+| `a_file_another_crate_includes_as_data_selects_that_crate_s_package` | `left: [None, None, None]` | passes |
+| `mutants_with_equal_descriptions_bind_to_their_own_plans_by_position` | passed at once, as predicted. With the position lookup matching on the description alone: `left: [None, None]`, `right: [None, Some("test p::tests::t1 src/lib.rs: d")]` | passes, the lookup restored by an edit |
+| `a_none_plan_mutant_in_a_function_whose_body_changed_is_selected` | passed at once, as predicted. With the `unreached` arm giving `None`: `left: [Some("in_diff"), None]` | passes, the arm restored by an edit |
+| `schemata::test::a_scoped_run_takes_the_map_s_concurrent_verdict_only_when_the_verdict_holds` | the field was renamed in the same edit, so the E0560 was reproduced by naming the field `tests_changed` again for one build: `struct ScopeRecord has no field named verdict_holds`. With `map_verdict`'s `.filter` dropped: `left: Some((true, 4))`, `right: None` | passes, both restored by an edit |
+| `coverage_scope_list_runs_a_proc_macro_s_package_and_its_dependents_in_schemata_compile_time_dependency_tree` | the plan's RED is at `557b6e2`. On this tree, with `package_reason` returning `None` by a hand edit: it fails at `assert_ne!(packaged, [])`, `tests/main.rs:5353` | passes, the edit reversed |
+| `coverage_scope_map_links_a_killer_that_ran_where_coverage_could_not_see_to_its_function_in_schemata_env_cleared_tree` | passed at once, as predicted. With the `link_plan_tests` call in `build_map` commented out: it fails at its `assert!`, `tests/main.rs:5253` | passes, the call restored by an edit |
+| `a_mark_no_test_executed_runs_full_only_in_an_incomplete_selection_and_selects_an_all_plan`, one new assertion | not in the plan. With `record.target == DOCTESTS` as `!=` by a hand edit: `left: [None]`, `right: [Some("test rustdoc::tests::t1 src/lib.rs: a")]` | passes, the edit reversed |
+
+The last row answers a mutation miss: a doctest of an incomplete selection may have executed a
+marked function, and no test asserted it. The `NoProfile` half of the same line was pinned
+already.
+
+Step 2 deleted its seven tests, and Step 1 replaced two by their new versions.
+`scope::select::test::` runs 15 tests: Task 25's 12, less 9, plus the block's 12. The other
+`coverage_scope_` tests passed unchanged, as Step 6 predicted.
+
+### Departures
+
+| The plan says | The code does | Why |
+|---|---|---|
+| leave each dead item with the bridge allow. Task 27's table names `Via`, `Reached::viable`, `Selector::hunks`, `functions`, `changed_since_map`, `lines`, `check_test`, `mapped`, `instrumented` and `in_crates` | `select.rs`'s selection is written whole, and none of those is left | Step 3 also says `LineMap` leaves `select.rs` and `mod lines;` is dead. `Selector::lines` holds a `LineMap`, and `changed_since_map` and `check_test` read it. The rest served only the old `reach`, `reason` and `locate`. Task 27's `select.rs` row has nothing left |
+| Step 4 names what `scope_mutants` calls | it also drops the `ForeignNames::scan` call, so `ScopeRecord::method_callers` stays `None` | only the old `resolve` read the scan. Task 27 deletes the field |
+| a body mark the map holds no record of gives a `Package` mark per root | that mark joins the one map of marked packages, where the first cause is kept. Marks list bodies first, so `unknown_function` is kept for a package that a package mark also names | one map, with no second precedence rule. The cause only says why a package runs |
+| the bridge allow on `Cause::kind` says the selection reads it | `Cause::kind` is under `#[cfg(test)]` | serde writes the `kind` tag, so only the test renderers call the method |
+| `unreached`: a `none`-plan mutant inside a marked function, by the candidate's base line | reads the map mutant's own file and first line, from body marks kept by file | `position` already proved that the map mutant's position is the base position. A recomputed base line and an `&&` go. The `&&` gave a mutant to `\|\|` that only widened a selection |
+| the base check: the first line whose hash differs, or the first past the shorter list | numbers the lines with `(1..).zip(…zip_longest(…))` | no `index + 1`, whose two mutants no test saw. A hand probe in `the_diff_starts_…` asserted `BaseDiffers { file: "src/lib.rs", line: 8 }`, the first line that differs, and passed. The probe is removed |
+
+**Two findings for the orchestrator** are in the design's Open questions: 18, the lookup by
+extent that no map `build_map` writes can reach, and 19, step (c) still collecting new tests. Open
+question 17 holds Task 25's pure-rename question, as the dispatch asked.
+
+### Targeted mutation run
+
+The regex names every function this task wrote or changed: all of `src/scope/select.rs`,
+`scope_mutants`, `Trees::read` and `map_verdict`. It ran with CI's flags and the unit tests only,
+with cargo-mutants `27.1.0+omnith.3`:
+
+```
+cargo mutants -vV --re 'src/scope/select\.rs:|scope_mutants|Trees::read|map_verdict' \
+  --timeout=500 --build-timeout=500 --exclude=windows.rs --exclude=console.rs -o <dir> \
+  -- --bin cargo-mutants
+```
+
+| Run | Mutants | Caught | Missed | Unviable | Timeouts |
+|---|---|---|---|---|---|
+| First, on the plan's code | 77 | 48 | 14 | 15 | 0 |
+| After the base check, the `unreached` lookup and the doctest assertion | 73 | 48 | 10 | 15 | 0 |
+
+Of the 15 unviable mutants, most build a `Default` of a type that has none, or return an
+`anyhow` error where the error type is `FullInput`.
+
+**The 10 misses left:**
+
+| Mutant | Why it stays |
+|---|---|
+| `Trees::read`: the whole body as `Err`, `==` as `!=` at `mod.rs:889`, `&&` as `\|\|` twice and `delete !` at `mod.rs:904-906` | only the integration tests reach `Trees::read`, which reads the workspace from disk. A second run with `-- --test main coverage_scope_list_selects_across_files_and_packages_in_coverage_scope_tree` caught all five: 8 mutants, 5 caught, 1 missed, 2 unviable |
+| `Trees::read`: `==` as `!=` in `change.path.extension() == Some("rs")`, `mod.rs:905` | missed by the integration run too, because no `coverage_scope_` diff deletes a file. Older code (`a422396`). This task changed only the `parsed` set above it. The mutant leaves a deleted `.rs` file out of the base, so its lines reach no root and run every mutant (`unreached_file`). It fails closed |
+| `reach`: `&&` as `\|\|` in `krate.root == root && !krate.test_only` | it only widens. It gives a test-only target the `none`-plan rule of a unit-test target, for the files its root reaches. Those are test files, or a production file that the root also reaches by a `mod`, whose `none`-plan mutants the target's code can make compile. No outcome-keeping edit removes it: `find` then `is_some_and` differs when two targets share a root, which Cargo allows with a warning |
+| `map_functions`: `delete !` on `by_path.is_empty()`, and `<=` as `>` and `>=` as `<` in the extent overlap | the fallback by extent. Open question 18 shows that no map `build_map` writes reaches it, and recommends deleting it in Task 27. A test of it would pin a map shape that does not occur |
+
+### Gates
+
+At the tree of `f6c2e25`, on 2026-12-04, with 15 GiB free.
+
+| Gate | Result |
+|---|---|
+| `cargo fmt --all --check` | clean |
+| `cargo clippy --all-targets --all-features -- -D warnings`, rustc 1.100.1, with a source file touched first | clean |
+| `cargo +1.88 check --all-targets`, and with `--all-features`, each after a touch | clean |
+| Step 7's filter, `test(/scope::/) \| test(/coverage_scope_/) \| test(/schemata::test::a_scoped/)` | 91 passed, 0 failed, before the mutation answers. `SKIPPED` 0 |
+| `cargo nextest run --all-features --test-threads 2 --no-fail-fast` | 779 passed, 3 skipped (`#[ignore]`d), 0 failed, 2 slow. `SKIPPED` 0. 779 is Task 25's 776 with `scope::select::test::` at 15 tests, where it had 12. The integration and verdict tests were replaced one for one. No test failed under load |
+
+The whole suite ran twice. The first run, before the mutation answers, gave the same counts.

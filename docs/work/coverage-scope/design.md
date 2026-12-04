@@ -1780,6 +1780,31 @@ each a change outside a function body, so the package rule takes them.
    step 6 sent only the kinds it listed. Neither lists a channel: the first reads tokens, and the
    second reads whether an item is there. Without the first, a comment edit outside a body runs
    its package. Without the second, the body rule needs the list H5 broke.
+17. **A rename with no edits runs every mutant.** Part 2's reader runs a `.rs` patch with no hunks
+   full (`base_text`) before it reads a rename. So a pure rename never reaches the rename rule.
+   Probed on Task 25's tree: `Changes::parse` of a `similarity index 100%` rename gives
+   `whole_file: true` with no lines. That fails closed. Such a patch's base text is its head text,
+   so the rename rule, the package rule for the packages of both paths, would hold it and select
+   less. **Recommendation:** a narrowing for later. Read a pure rename's base text as its head
+   text, and send it to the rename rule. Not planned. Owner: the orchestrator.
+18. **The body rule's lookup by extent.** Part 2 finds a body mark's records by path, else by
+   extents that overlap its lines. `build_map` gives a record the path of the function that holds
+   its first extent's first line. So a record whose extent overlaps a function's lines has that
+   function's path, unless its first extent lies outside every function and a later one inside.
+   No map shape in this repository's tests or rbp's is known to do that. A map whose paths are
+   all `null` has no files, so `base_differs` runs it full first. Plan Task 26's targeted
+   mutation run left four mutants of the fallback missed, because no selection test can reach
+   it with a map `build_map` would write. **Recommendation:** delete the fallback in Task 27. A
+   function the map then finds by no path takes the package rule (`unknown_function`), which
+   selects more, never less. Owner: the orchestrator.
+19. **Step (c) still collects new tests.** Part 6 says step (c) collects only the tests a body
+   mark reaches, and withdrew the collection of changed and new tests on 2026-12-04.
+   `wanted_test` in `src/schemata/mod.rs` still collects every test the map does not hold. After
+   plan Task 26, `coverage_scope_run_collects_coverage_only_for_changed_new_and_marked_tests_in_coverage_scope_tree`
+   passes unchanged: a new test in `app/src/lib.rs` is collected, beside the marked
+   `add_small_numbers`. It costs collection time and never a kill. No plan task changes it.
+   **Recommendation:** decide whether step (c) keeps the new tests, then make the code, the test's
+   name and Part 6 say the same. Owner: the orchestrator.
 
 ## Dependencies
 
