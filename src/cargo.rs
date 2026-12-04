@@ -8,12 +8,11 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::env;
-use std::io::{Read, Seek, SeekFrom};
 use std::iter::once;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, bail};
+use anyhow::bail;
 use camino::Utf8Path;
 use nextest_metadata::NextestExitCode;
 use regex::Regex;
@@ -23,7 +22,7 @@ use tracing::{debug, debug_span, info, warn};
 use crate::Result;
 use crate::build_dir::BuildDir;
 use crate::console::Console;
-use crate::fail_fast::KnownTests;
+use crate::fail_fast::{KnownTests, failed_test};
 use crate::interrupt::check_interrupted;
 use crate::options::{Options, TestTool};
 use crate::outcome::{Phase, PhaseResult};
@@ -60,11 +59,7 @@ pub fn run_cargo(
     let start = Instant::now();
     let argv = cargo_argv(packages, phase, options);
     // the log holds earlier phases too: only what this phase appends is read
-    let log_start = scenario_output
-        .log_file
-        .metadata()
-        .context("read the log's length")?
-        .len();
+    let log_start = scenario_output.log_len()?;
     let process_status = Process::run(
         &argv,
         &build_dir_cargo_env(build_dir, options),
@@ -81,17 +76,24 @@ pub fn run_cargo(
     stop_if_disk_full(
         phase,
         process_status,
-        || {
-            let mut log = scenario_output.open_log_read()?;
-            log.seek(SeekFrom::Start(log_start))
-                .context("seek to this phase's output in the log")?;
-            let mut text = Vec::new();
-            log.read_to_end(&mut text)
-                .context("read this phase's output from the log")?;
-            Ok(String::from_utf8_lossy(&text).into_owned())
-        },
+        || scenario_output.log_since(log_start),
         &log_path,
     )?;
+    // The test that caught a mutant, which a coverage map records.
+    let stopped = scenario_output.take_failed_test();
+    let failed_test = if phase == Phase::Test
+        && !process_status.is_success()
+        && process_status != Exit::Timeout
+    {
+        failed_test(
+            &scenario_output.log_since(log_start)?,
+            stopped.as_deref(),
+            stop_on_failure,
+            None,
+        )
+    } else {
+        None
+    };
     if let Exit::Failure(code) = process_status
         && argv[1] == "nextest"
         && !NEXTEST_ALLOWED_CODES.contains(&code)
@@ -105,6 +107,8 @@ pub fn run_cargo(
         duration: start.elapsed(),
         process_status,
         argv,
+        failed_test,
+        failed_command: None,
     })
 }
 

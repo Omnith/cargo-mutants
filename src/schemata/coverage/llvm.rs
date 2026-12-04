@@ -218,7 +218,7 @@ mod test {
             executed_functions(text),
             ["_RNvCs1_3foo3ran", "src/lib.rs;_RNvCs1_3foo5local"]
         );
-        assert!(executed_functions("").is_empty());
+        assert_eq!(executed_functions(""), [] as [&str; 0]);
     }
 
     #[test]

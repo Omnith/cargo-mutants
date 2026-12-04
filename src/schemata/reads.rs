@@ -20,7 +20,9 @@ use std::collections::BTreeSet;
 use std::str::FromStr;
 
 use camino::Utf8Path;
-use proc_macro2::{TokenStream, TokenTree};
+use proc_macro2::TokenStream;
+
+use crate::scope::literals::{normalize, string_literals};
 
 /// Find which of `candidates` are named by string literals in `sources`.
 ///
@@ -47,9 +49,9 @@ pub(crate) fn named_files(
         let file_dir = Utf8Path::new(path).parent().map_or("", Utf8Path::as_str);
         let mut literals = Vec::new();
         string_literals(tokens, &mut literals);
-        for literal in literals
+        for (literal, _line) in literals
             .iter()
-            .filter(|l| Utf8Path::new(l).extension() == Some("rs"))
+            .filter(|(l, _)| Utf8Path::new(l).extension() == Some("rs"))
         {
             let relative = literal.trim_start_matches('/');
             for base in [file_dir, package_dir, ""] {
@@ -62,37 +64,6 @@ pub(crate) fn named_files(
         }
     }
     named
-}
-
-/// Collect the values of string literals, including raw strings, in `tokens`.
-fn string_literals(tokens: TokenStream, literals: &mut Vec<String>) {
-    for token in tokens {
-        match token {
-            TokenTree::Group(group) => string_literals(group.stream(), literals),
-            TokenTree::Literal(literal) => {
-                if let Ok(lit) = syn::parse_str::<syn::LitStr>(&literal.to_string()) {
-                    literals.push(lit.value());
-                }
-            }
-            TokenTree::Ident(_) | TokenTree::Punct(_) => (),
-        }
-    }
-}
-
-/// Resolve `.` and `..` in a relative path, returning it with `/` separators and no
-/// leading `/`, or `None` if it goes above the root.
-fn normalize(path: &str) -> Option<String> {
-    let mut parts: Vec<&str> = Vec::new();
-    for part in path.split(['/', '\\']) {
-        match part {
-            "" | "." => (),
-            ".." => {
-                parts.pop()?;
-            }
-            part => parts.push(part),
-        }
-    }
-    Some(parts.join("/"))
 }
 
 #[cfg(test)]
@@ -154,7 +125,7 @@ mod test {
 
     #[test]
     fn named_files_ignores_other_literals_and_untokenizable_files() {
-        assert!(
+        assert_eq!(
             named(
                 &[
                     (
@@ -166,8 +137,8 @@ mod test {
                 ],
                 "",
                 &["src/lib.rs"]
-            )
-            .is_empty()
+            ),
+            [] as [String; 0]
         );
     }
 }

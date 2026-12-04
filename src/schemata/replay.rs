@@ -20,7 +20,7 @@
 
 #![warn(clippy::pedantic)]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use anyhow::{bail, ensure};
 use camino::{Utf8Path, Utf8PathBuf};
@@ -248,6 +248,37 @@ fn test_executables(cargo_output: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// The source file of each test executable that cargo built or found fresh, from its
+/// JSON artifact messages, by the executable's file name.
+///
+/// A library's and a binary's unit tests build executables with one name and two
+/// hashes, so the file name with its hash tells them apart where the name can't.
+pub(crate) fn test_binary_sources(cargo_output: &str) -> HashMap<String, Utf8PathBuf> {
+    cargo_output
+        .lines()
+        .filter(|line| line.starts_with('{'))
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|value| value["reason"] == "compiler-artifact" && value["profile"]["test"] == true)
+        .filter_map(|value| {
+            let executable = Utf8Path::new(value["executable"].as_str()?);
+            let source = value["target"]["src_path"].as_str()?;
+            Some((
+                executable.file_name()?.to_owned(),
+                Utf8PathBuf::from(source),
+            ))
+        })
+        .collect()
+}
+
+/// The program of the command that cargo prints on `line` as it runs it, if `line` is
+/// such a line and parses.
+pub(crate) fn running_program(line: &str) -> Option<String> {
+    let rest = line.trim_start().strip_prefix(RUNNING)?;
+    let (words, _) = split_words(rest, Quoting::host())?;
+    let (_, argv) = split_env(words);
+    argv.into_iter().next()
+}
+
 /// True if `program` is `rustdoc`, which runs doctests.
 pub(crate) fn is_rustdoc(program: &str) -> bool {
     Utf8Path::new(program)
@@ -438,6 +469,40 @@ mod test {
     use pretty_assertions::assert_eq;
 
     use super::*;
+
+    #[test]
+    fn test_binary_sources_tell_a_library_and_a_binary_of_one_name_apart() {
+        let artifact = |src_path: &str, executable: &str| {
+            serde_json::json!({
+                "reason": "compiler-artifact",
+                "profile": {"test": true},
+                "target": {"name": "twin", "src_path": src_path},
+                "executable": executable,
+                "fresh": true,
+            })
+            .to_string()
+        };
+        let output = [
+            artifact("/ws/twin/src/lib.rs", "/ws/target/debug/deps/twin-1111"),
+            artifact("/ws/twin/src/main.rs", "/ws/target/debug/deps/twin-2222"),
+            r#"{"reason":"compiler-artifact","profile":{"test":false},"target":{"src_path":"/ws/twin/src/lib.rs"},"executable":null}"#.to_owned(),
+        ]
+        .join("\n");
+        let sources = test_binary_sources(&output);
+        assert_eq!(
+            sources,
+            HashMap::from([
+                (
+                    "twin-1111".to_owned(),
+                    Utf8PathBuf::from("/ws/twin/src/lib.rs")
+                ),
+                (
+                    "twin-2222".to_owned(),
+                    Utf8PathBuf::from("/ws/twin/src/main.rs")
+                ),
+            ])
+        );
+    }
 
     /// A JSON artifact message for a test executable, as cargo prints it.
     fn artifact(executable: &str) -> String {

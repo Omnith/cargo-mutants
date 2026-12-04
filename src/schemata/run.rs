@@ -27,14 +27,16 @@ use super::replay::{Quoting, ReplayCommand, test_commands};
 use crate::build_dir::BuildDir;
 use crate::cargo::{build_dir_cargo_env, cargo_argv, stop_if_disk_full};
 use crate::console::Console;
-use crate::fail_fast::{KnownTests, KnownTestsBySelection};
+use crate::fail_fast::{KnownTests, KnownTestsBySelection, failed_test};
 use crate::interrupt::check_interrupted;
+use crate::lazy_baseline::{LazyBaselines, RedTree, test_name};
 use crate::options::Options;
-use crate::outcome::{Phase, PhaseResult, ScenarioOutcome, SummaryOutcome};
+use crate::outcome::{FailedTest, Phase, PhaseResult, ScenarioOutcome, SummaryOutcome};
 use crate::output::{OutputDir, ScenarioOutput};
 use crate::package::PackageSelection;
 use crate::process::{Env, Exit, Process, TERMINATES_DESCENDANTS};
 use crate::scenario::Scenario;
+use crate::scope::Reason;
 use crate::timeouts::Timeouts;
 use crate::{Mutant, Result};
 
@@ -76,6 +78,14 @@ pub(crate) struct MutantTest {
     /// How tests were selected, with `--test-selection=coverage`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub selection: Option<MutantSelection>,
+    /// The test that failed first when the full suite confirmed the mutant, if it
+    /// caught it then. A coverage map adds it to the mutant's plan.
+    #[serde(skip)]
+    pub confirm_killer: Option<FailedTest>,
+    /// Why `--base-coverage` selected the mutant. It is here, not in `selection`,
+    /// because `selection` exists only when coverage was collected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection_reason: Option<Reason>,
 }
 
 /// How one mutant's tests were selected by coverage, and what happened.
@@ -133,6 +143,8 @@ struct SelectedRun {
     batches_run: usize,
     /// The test binaries run.
     programs: Vec<String>,
+    /// The argv, with its test filters, of the command that failed, if one did.
+    failed_command: Option<Vec<String>>,
 }
 
 /// Selected tests to run for one mutant, and how.
@@ -168,10 +180,68 @@ pub(crate) struct Work {
 #[derive(Debug)]
 pub(crate) enum Tested {
     /// The outcome was recorded.
-    Recorded(MutantTest),
+    Recorded(Box<MutantTest>),
     /// The mutant was missed, but that can't be trusted for the given reason, so it
     /// should be tested the classic way.
     NeedsClassic(MutantId, FallbackReason),
+    /// The mutant was missed, and its outcome waits for the end of the mutants: an
+    /// executable that ran the tree's code without the mutant id might appear before
+    /// then (see [`Runner::finish_missed`]).
+    Missed(Box<UnrecordedMutant>),
+    /// A kill rested on a command that fails with no mutant active too, so no outcome
+    /// can be trusted.
+    Red(RedTree),
+}
+
+impl MutantTest {
+    /// Emit `schemata.mutant.done`.
+    fn trace(&self) {
+        debug!(
+            id = self.id,
+            name = self.name,
+            summary = ?self.summary,
+            seconds = self.seconds,
+            lock_waits = ?self.lock_waits,
+            rebuilt = self.rebuilt,
+            reached = self.reached,
+            retested = self.retested,
+            "schemata.mutant.done"
+        );
+    }
+}
+
+/// A tested mutant whose outcome is not recorded yet.
+pub(crate) struct UnrecordedMutant {
+    test: MutantTest,
+    outcome: ScenarioOutcome,
+    log: ScenarioOutput,
+    mutant: Mutant,
+}
+
+impl std::fmt::Debug for UnrecordedMutant {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UnrecordedMutant")
+            .field("test", &self.test)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Tested {
+    fn id(&self) -> MutantId {
+        match self {
+            Tested::Recorded(test) => test.id,
+            Tested::Missed(missed) => missed.test.id,
+            Tested::NeedsClassic(id, _) => *id,
+            Tested::Red(_) => 0,
+        }
+    }
+}
+
+/// What a scoped run checks as it tests embedded mutants.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ScopedChecks<'a> {
+    /// The commands proven green so far.
+    pub lazy: &'a LazyBaselines,
 }
 
 /// The result of the schema baseline.
@@ -295,6 +365,8 @@ impl Runner<'_> {
                 duration: start.elapsed(),
                 process_status,
                 argv,
+                failed_test: None,
+                failed_command: None,
             },
             text,
             log_path,
@@ -417,11 +489,14 @@ impl Runner<'_> {
     ///
     /// The names of the tests that passed for each selection are learned from its
     /// output, to stop a mutant's tests when one of them fails.
+    ///
+    /// Each selection's tests take `filters`, its test filters, if it has some there.
     pub(crate) fn baseline(
         &self,
         selections: &[PackageSelection],
         originals: &[(Utf8PathBuf, String)],
         capture_commands: bool,
+        filters: &[Option<Vec<String>>],
     ) -> Result<Baseline> {
         let mut total = Duration::ZERO;
         let mut argv = Vec::new();
@@ -429,7 +504,12 @@ impl Runner<'_> {
         let mut known_tests = KnownTestsBySelection::default();
         let mut logs = Vec::new();
         for (i, selection) in selections.iter().enumerate() {
-            let selection_argv = cargo_argv(selection, Phase::Test, self.options);
+            let filters = filters.get(i).and_then(Option::as_deref);
+            let filtered = |argv| match filters {
+                Some(filters) => with_test_args(argv, filters),
+                None => argv,
+            };
+            let selection_argv = filtered(cargo_argv(selection, Phase::Test, self.options));
             let selection_argv = if capture_commands {
                 capture_argv(selection_argv)
             } else {
@@ -450,7 +530,7 @@ impl Runner<'_> {
                 self.write_files(originals)?;
                 let (original, _, original_log) = self.run_step(
                     Phase::Test,
-                    cargo_argv(selection, Phase::Test, self.options),
+                    filtered(cargo_argv(selection, Phase::Test, self.options)),
                     &self.cargo_env(),
                     self.options.test_timeout,
                     "schemata-baseline-original",
@@ -485,6 +565,8 @@ impl Runner<'_> {
             duration: total,
             process_status: Exit::Success,
             argv,
+            failed_test: None,
+            failed_command: None,
         };
         Ok(Baseline::Passed {
             result: phase_result,
@@ -516,7 +598,7 @@ impl Runner<'_> {
                 &mut log,
                 None,
             ) {
-                Ok(status) => status,
+                Ok((status, _)) => status,
                 Err(err) => {
                     // A command that can't be started, perhaps because it was misparsed,
                     // means cargo test must be used instead; but an interruption stops.
@@ -559,7 +641,7 @@ impl Runner<'_> {
                             .expect("lock output dir")
                             .start_log("schemata-baseline-concurrent")?;
                         for (i, selection) in selections.iter().enumerate() {
-                            let (_, status) = self.run_tests(
+                            let (_, status, _) = self.run_tests(
                                 0,
                                 selection,
                                 exec.commands(i),
@@ -630,6 +712,8 @@ impl Runner<'_> {
     ///
     /// Commands that ran no tests in the baseline ([`ReplayCommand::idle`]) are
     /// skipped. Each command is killed as soon as any of `stop_on_failure` fail.
+    ///
+    /// Returns how the commands ended, and the argv of the first that failed.
     fn replay(
         &self,
         commands: &[ReplayCommand],
@@ -637,14 +721,15 @@ impl Runner<'_> {
         timeout: Option<Duration>,
         log: &mut ScenarioOutput,
         stop_on_failure: Option<&KnownTests>,
-    ) -> Result<Exit> {
+    ) -> Result<(Exit, Option<Vec<String>>)> {
         let fail_fast = self.cargo_fail_fast();
         let start = Instant::now();
         let mut overall = Exit::Success;
+        let mut failed_command = None;
         for command in replayed(commands) {
             let remaining = timeout.map(|t| t.saturating_sub(start.elapsed()));
             if remaining == Some(Duration::ZERO) {
-                return Ok(Exit::Timeout);
+                return Ok((Exit::Timeout, failed_command));
             }
             match self.run_test_command(
                 command,
@@ -655,14 +740,17 @@ impl Runner<'_> {
                 stop_on_failure,
             )? {
                 Exit::Success => continue,
-                Exit::Timeout => return Ok(Exit::Timeout),
-                failure => overall = failure,
+                Exit::Timeout => return Ok((Exit::Timeout, failed_command)),
+                failure => {
+                    overall = failure;
+                    failed_command.get_or_insert_with(|| command.argv.clone());
+                }
             }
             if fail_fast {
                 break;
             }
         }
-        Ok(overall)
+        Ok((overall, failed_command))
     }
 
     /// Run `argv` with the environment and directory of a test command and the given
@@ -722,6 +810,7 @@ impl Runner<'_> {
             tests_run: 0,
             batches_run: 0,
             programs: Vec::new(),
+            failed_command: None,
         };
         for batch in batches(tests.selected.len()) {
             run.batches_run += 1;
@@ -767,14 +856,18 @@ impl Runner<'_> {
         if !run.programs.contains(&command.argv[0]) {
             run.programs.push(command.argv[0].clone());
         }
-        self.run_test_command(
+        let status = self.run_test_command(
             command,
             &argv,
             tests.id,
             timeout,
             log,
             tests.stop_on_failure,
-        )
+        )?;
+        if !status.is_success() && status != Exit::Timeout {
+            run.failed_command.get_or_insert(argv);
+        }
+        Ok(status)
     }
 
     /// After selected tests of the test command with index `timed_out` time out, run
@@ -861,10 +954,14 @@ impl Runner<'_> {
                 record.plan = "full_suite";
                 record.full_suite_reason = Some(*reason);
                 log.message(&format!("running all tests: {reason:?}"))?;
-                let start = Instant::now();
-                let (argv, status) =
-                    self.run_tests(id, selection, commands, timeout, log, stop_on_failure)?;
-                phases.push(test_phase(start.elapsed(), status, argv));
+                phases.push(self.run_all_tests(
+                    id,
+                    selection,
+                    commands,
+                    timeout,
+                    log,
+                    stop_on_failure,
+                )?);
                 return Ok((phases, record));
             }
             Plan::Uncovered => {
@@ -911,7 +1008,9 @@ impl Runner<'_> {
                 record.tests_run = run.tests_run;
                 record.batches_run = run.batches_run;
                 record.selected_passed = Some(run.status.is_success());
-                phases.push(test_phase(start.elapsed(), run.status, run.programs));
+                let mut phase = test_phase(start.elapsed(), run.status, run.programs);
+                phase.failed_command = run.failed_command;
+                phases.push(phase);
                 if confirm == Confirm::None {
                     return Ok((phases, record));
                 }
@@ -922,11 +1021,10 @@ impl Runner<'_> {
             return Ok((phases, record));
         }
         log.message("confirming with all tests")?;
-        let start = Instant::now();
-        let (argv, status) =
-            self.run_tests(id, selection, commands, timeout, log, stop_on_failure)?;
+        let confirm = self.run_all_tests(id, selection, commands, timeout, log, stop_on_failure)?;
+        let status = confirm.process_status;
         record.confirmed = true;
-        record.confirm_seconds = start.elapsed().as_secs_f64();
+        record.confirm_seconds = confirm.duration.as_secs_f64();
         record.verdict_changed = !status.is_success();
         if record.verdict_changed {
             debug!(
@@ -936,7 +1034,7 @@ impl Runner<'_> {
                 "schemata.coverage.verdict_changed"
             );
         }
-        phases.push(test_phase(start.elapsed(), status, argv));
+        phases.push(confirm);
         Ok((phases, record))
     }
 
@@ -973,18 +1071,50 @@ impl Runner<'_> {
             )?;
             Ok((phases, Some(record)))
         } else {
-            let start = Instant::now();
-            let (argv, status) =
-                self.run_tests(id, selection, commands, timeout, log, stop_on_failure)?;
-            Ok((vec![test_phase(start.elapsed(), status, argv)], None))
+            let phase =
+                self.run_all_tests(id, selection, commands, timeout, log, stop_on_failure)?;
+            Ok((vec![phase], None))
         }
+    }
+
+    /// Run all the tests of `selection`, as [`Self::run_tests`] does, as a test phase
+    /// that names the test that failed first, if one did.
+    fn run_all_tests(
+        &self,
+        id: MutantId,
+        selection: &PackageSelection,
+        commands: Option<&[ReplayCommand]>,
+        timeout: Option<Duration>,
+        log: &mut ScenarioOutput,
+        stop_on_failure: Option<&KnownTests>,
+    ) -> Result<PhaseResult> {
+        let start = Instant::now();
+        // A stop recorded by an earlier run of this mutant is not this run's.
+        log.take_failed_test();
+        let log_start = log.log_len()?;
+        let (argv, status, failed_command) =
+            self.run_tests(id, selection, commands, timeout, log, stop_on_failure)?;
+        let mut phase = test_phase(start.elapsed(), status, argv);
+        let stopped = log.take_failed_test();
+        // A timeout catches nothing, whatever failed before it.
+        if !status.is_success() && status != Exit::Timeout {
+            phase.failed_test = failed_test(
+                &log.log_since(log_start)?,
+                stopped.as_deref(),
+                stop_on_failure,
+                failed_command.as_ref().map(|argv| argv[0].as_str()),
+            );
+            phase.failed_command = failed_command;
+        }
+        Ok(phase)
     }
 
     /// Run the tests of `selection` with mutant `id` active: by replaying `commands`
     /// if given, or else with `cargo test`.
     ///
-    /// Returns what was run, for the record, and how it ended. The tests are stopped
-    /// as soon as any of `stop_on_failure` fail.
+    /// Returns what was run, for the record, how it ended, and when commands were
+    /// replayed, the argv of the first that failed. The tests are stopped as soon
+    /// as any of `stop_on_failure` fail.
     fn run_tests(
         &self,
         id: MutantId,
@@ -993,12 +1123,13 @@ impl Runner<'_> {
         timeout: Option<Duration>,
         log: &mut ScenarioOutput,
         stop_on_failure: Option<&KnownTests>,
-    ) -> Result<(Vec<String>, Exit)> {
+    ) -> Result<(Vec<String>, Exit, Option<Vec<String>>)> {
         if let Some(commands) = commands {
-            let status = self.replay(commands, id, timeout, log, stop_on_failure)?;
+            let (status, failed_command) =
+                self.replay(commands, id, timeout, log, stop_on_failure)?;
             // Record the programs that were replayed.
             let programs = replayed(commands).map(|c| c.argv[0].clone()).collect();
-            Ok((programs, status))
+            Ok((programs, status, failed_command))
         } else {
             let argv = cargo_argv(selection, Phase::Test, self.options);
             let status = Process::run(
@@ -1013,7 +1144,7 @@ impl Runner<'_> {
                 stop_on_failure.filter(|_| TERMINATES_DESCENDANTS),
             )?;
             check_interrupted()?;
-            Ok((argv, status))
+            Ok((argv, status, None))
         }
     }
 
@@ -1040,6 +1171,7 @@ impl Runner<'_> {
         timeouts: Timeouts,
         jobs: usize,
         known_tests: &KnownTestsBySelection,
+        scoped: Option<ScopedChecks<'_>>,
     ) -> Result<Vec<Tested>> {
         let n_workers = jobs.clamp(1, work.len().max(1));
         let queue = &Mutex::new(work.into_iter());
@@ -1065,7 +1197,12 @@ impl Runner<'_> {
                                     Phase::Test,
                                     self.options,
                                 )),
+                                scoped,
                             )?;
+                            if matches!(result, Tested::Red(_)) {
+                                // No later outcome can be trusted, so the others stop too.
+                                *queue.lock().expect("lock work queue") = Vec::new().into_iter();
+                            }
                             results.lock().expect("lock results").push(result);
                         }
                     })
@@ -1084,10 +1221,7 @@ impl Runner<'_> {
             first_error.map_or(Ok(()), Err)
         })?;
         let mut results = results.lock().expect("lock results").split_off(0);
-        results.sort_by_key(|r| match r {
-            Tested::Recorded(test) => test.id,
-            Tested::NeedsClassic(id, _) => *id,
-        });
+        results.sort_by_key(Tested::id);
         Ok(results)
     }
 
@@ -1117,6 +1251,8 @@ impl Runner<'_> {
             duration: Duration::ZERO,
             process_status: Exit::Failure(101),
             argv: Vec::new(),
+            failed_test: None,
+            failed_command: None,
         });
         output.add_scenario_outcome(&outcome)?;
         drop(output);
@@ -1248,6 +1384,7 @@ impl Runner<'_> {
         selector: Option<(Option<&SelectionCoverage>, Confirm)>,
         timeouts: Timeouts,
         stop_on_failure: Option<&KnownTests>,
+        scoped: Option<ScopedChecks<'_>>,
     ) -> Result<Tested> {
         let Work {
             id,
@@ -1280,13 +1417,25 @@ impl Runner<'_> {
             reached,
             retested,
         } = self.retest_if_unreached(id, mutant, &mut scenario_output, run_once)?;
-        let process_status = phases
+        let last_phase = phases
             .last()
-            .expect("a mutant's test has at least one phase")
-            .process_status;
+            .expect("a mutant's test has at least one phase");
+        let process_status = last_phase.process_status;
+        // The confirm run is the last phase, when there was one.
+        let confirm_killer = selection_record
+            .as_ref()
+            .filter(|record| record.confirmed)
+            .and_then(|_| last_phase.failed_test.clone());
         let duration = start.elapsed();
         self.console
             .scenario_phase_finished(&console_key, Phase::Test);
+        if let Some(red) =
+            self.prove_kill(scoped, last_phase, selection, commands, timeouts.test)?
+        {
+            scenario_output.message(&format!("not recorded: {red}"))?;
+            self.console.scenario_abandoned(&console_key);
+            return Ok(Tested::Red(red));
+        }
         if let Some(reason) = classic_if_missed
             && process_status.is_success()
         {
@@ -1304,12 +1453,6 @@ impl Runner<'_> {
         for phase in phases {
             outcome.add_phase_result(phase);
         }
-        self.output
-            .lock()
-            .expect("lock output dir")
-            .add_scenario_outcome(&outcome)?;
-        self.console
-            .scenario_finished(&console_key, &scenario, &outcome, self.options);
         let log = read_to_string(outcome_log_path(&scenario_output))?;
         let result = MutantTest {
             id,
@@ -1323,19 +1466,138 @@ impl Runner<'_> {
             reached,
             retested,
             selection: selection_record,
+            confirm_killer,
+            selection_reason: None,
         };
-        debug!(
+        result.trace();
+        let unrecorded = UnrecordedMutant {
+            test: result,
+            outcome,
+            log: scenario_output,
+            mutant: mutant.clone(),
+        };
+        if scoped.is_some() && process_status.is_success() {
+            self.console.scenario_abandoned(&console_key);
+            return Ok(Tested::Missed(Box::new(unrecorded)));
+        }
+        self.record(unrecorded, &console_key)
+    }
+
+    /// Record a tested mutant's outcome.
+    fn record(&self, unrecorded: UnrecordedMutant, console_key: &Utf8Path) -> Result<Tested> {
+        let UnrecordedMutant { test, outcome, .. } = unrecorded;
+        self.output
+            .lock()
+            .expect("lock output dir")
+            .add_scenario_outcome(&outcome)?;
+        self.console
+            .scenario_finished(console_key, &outcome.scenario, &outcome, self.options);
+        Ok(Tested::Recorded(Box::new(test)))
+    }
+
+    /// Record a missed mutant's outcome, or, with `reason`, hand it to the classic way.
+    pub(crate) fn finish_missed(
+        &self,
+        mut missed: UnrecordedMutant,
+        reason: Option<FallbackReason>,
+    ) -> Result<Tested> {
+        let console_key = self.build_dir.path().join("schemata-missed");
+        let Some(reason) = reason else {
+            return self.record(missed, &console_key);
+        };
+        let id = missed.test.id;
+        self.hand_over_to_classic(
             id,
-            name = result.name,
-            summary = ?result.summary,
-            seconds = result.seconds,
-            lock_waits = ?result.lock_waits,
-            rebuilt = result.rebuilt,
-            reached,
-            retested,
-            "schemata.mutant.done"
-        );
-        Ok(Tested::Recorded(result))
+            &missed.mutant,
+            reason,
+            Duration::from_secs_f64(missed.test.seconds),
+            &console_key,
+            &mut missed.log,
+        )?;
+        Ok(Tested::NeedsClassic(id, reason))
+    }
+
+    /// If a kill in `phase` rests on a command not yet proven green, run that command
+    /// once with no mutant active, as `phase` ran it, and keep the result for the run.
+    ///
+    /// Returns the red tree, recorded as a failed baseline, if the command fails.
+    fn prove_kill(
+        &self,
+        scoped: Option<ScopedChecks<'_>>,
+        phase: &PhaseResult,
+        selection: &PackageSelection,
+        commands: Option<&[ReplayCommand]>,
+        timeout: Option<Duration>,
+    ) -> Result<Option<RedTree>> {
+        let Some(ScopedChecks { lazy }) = scoped else {
+            return Ok(None);
+        };
+        if phase.is_success() || phase.process_status == Exit::Timeout {
+            return Ok(None);
+        }
+        // Replayed commands name the one that failed. `cargo test` is one command.
+        let command = phase
+            .failed_command
+            .clone()
+            .unwrap_or_else(|| cargo_argv(selection, Phase::Test, self.options));
+        let mut red = None;
+        lazy.prove(phase.failed_test.as_ref(), &command, || {
+            let scenario = Scenario::Baseline;
+            let mut log = self
+                .output
+                .lock()
+                .expect("lock output dir")
+                .start_scenario(&scenario)?;
+            let test = test_name(phase.failed_test.as_ref());
+            log.message(&format!(
+                "proving with no mutant active the command a kill rested on: {}",
+                test.as_deref().unwrap_or("no test named")
+            ))?;
+            let start = Instant::now();
+            let replayed = commands.and_then(|commands| {
+                commands.iter().find(|c| {
+                    phase
+                        .failed_command
+                        .as_ref()
+                        .is_some_and(|f| f[0] == c.argv[0])
+                })
+            });
+            let status = {
+                let _shared = self.exclusive.read().expect("lock exclusive");
+                if let Some(replayed) = replayed {
+                    self.run_test_command(replayed, &command, 0, timeout, &mut log, None)?
+                } else {
+                    let status = Process::run(
+                        &command,
+                        &self.test_env(0),
+                        self.build_dir.path(),
+                        timeout,
+                        self.jobserver,
+                        &mut log,
+                        self.console,
+                        None,
+                    )?;
+                    check_interrupted()?;
+                    status
+                }
+            };
+            if status.is_success() {
+                return Ok(true);
+            }
+            let mut baseline = ScenarioOutcome::new(&log, scenario);
+            baseline.add_phase_result(test_phase(start.elapsed(), status, command.clone()));
+            self.output
+                .lock()
+                .expect("lock output dir")
+                .add_scenario_outcome(&baseline)?;
+            red = Some(RedTree {
+                test,
+                command: command.clone(),
+                log: outcome_log_path(&log),
+            });
+            Ok(false)
+        })?;
+        Ok(red)
     }
 }
 
@@ -1354,6 +1616,29 @@ pub(crate) fn capture_argv(mut argv: Vec<String>) -> Vec<String> {
         ["--verbose".to_owned(), "--message-format=json".to_owned()],
     );
     argv
+}
+
+/// `argv`, a `cargo test` command, with `test_args` for its test binaries after its `--`.
+pub(crate) fn with_test_args(mut argv: Vec<String>, test_args: &[String]) -> Vec<String> {
+    if !argv.iter().any(|arg| arg == "--") {
+        argv.push("--".to_owned());
+    }
+    argv.extend(test_args.iter().cloned());
+    argv
+}
+
+/// A test command captured from `cargo test -- <test_args>`, without `test_args`: a test
+/// binary takes them last, and rustdoc takes each as `--test-args <arg>`. `None` if it
+/// does not end with them.
+pub(crate) fn without_test_args(argv: &[String], test_args: &[String]) -> Option<Vec<String>> {
+    let rustdoc = test_args
+        .iter()
+        .flat_map(|arg| ["--test-args".to_owned(), arg.clone()])
+        .collect_vec();
+    [test_args, rustdoc.as_slice()]
+        .into_iter()
+        .find(|suffix| argv.ends_with(suffix))
+        .map(|suffix| argv[..argv.len() - suffix.len()].to_vec())
 }
 
 /// The test cases of the selected tests `indexes` of `coverage`, grouped by the
@@ -1383,6 +1668,8 @@ fn test_phase(duration: Duration, process_status: Exit, argv: Vec<String>) -> Ph
         duration,
         process_status,
         argv,
+        failed_test: None,
+        failed_command: None,
     }
 }
 
@@ -1442,6 +1729,6 @@ mod test {
             Blocking waiting for file lock on package cache\n\
             running 3 tests\n";
         assert_eq!(lock_waits(log), ["build directory", "package cache"]);
-        assert!(lock_waits("running 3 tests\n").is_empty());
+        assert_eq!(lock_waits("running 3 tests\n"), [] as [String; 0]);
     }
 }

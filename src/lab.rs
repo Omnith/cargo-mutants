@@ -21,6 +21,7 @@ use crate::{
     cargo::{cargo_argv, run_cargo},
     check_interrupted,
     fail_fast::KnownTestsBySelection,
+    lazy_baseline::{LazyBaselines, RedTree, test_name},
     options::TestPackages,
     outcome::LabOutcome,
     output::OutputDir,
@@ -43,6 +44,7 @@ pub fn test_mutants(
     output_dir: OutputDir,
     options: &Options,
     console: &Console,
+    scoped: Option<ScopedClassic>,
 ) -> Result<LabOutcome> {
     let start_time = Instant::now();
     console.set_debug_log(output_dir.open_debug_log()?);
@@ -63,10 +65,17 @@ pub fn test_mutants(
         tests_for_mutant: TestsForMutant::new(options, workspace),
         options,
         console,
+        lazy: scoped.as_ref().map(|scoped| scoped.lazy),
+        red_tree: Mutex::new(None),
     };
     let mut known_tests = KnownTestsBySelection::default();
-    let timeouts = match options.baseline {
-        BaselineStrategy::Run => {
+    let timeouts = match (options.baseline, scoped) {
+        // A scoped run proves each killer's command when a kill first rests on it.
+        (_, Some(scoped)) => {
+            known_tests = scoped.known_tests;
+            Timeouts::from_test_baseline(scoped.test_baseline, options)
+        }
+        (BaselineStrategy::Run, None) => {
             let selection = baseline_selection(&mutants);
             let outcome = lab.run_baseline(&baseline_build_dir, &selection)?;
             if outcome.success() {
@@ -89,7 +98,7 @@ pub fn test_mutants(
             }
         }
         // Without a baseline no test names are known, so tests aren't stopped early.
-        BaselineStrategy::Skip => Timeouts::without_baseline(options),
+        (BaselineStrategy::Skip, None) => Timeouts::without_baseline(options),
     };
     debug!(?timeouts);
 
@@ -121,6 +130,16 @@ pub fn test_mutants(
         );
     }
     Ok(lab_outcome)
+}
+
+/// What a scoped run's classic path takes from its coverage map, in place of a baseline.
+pub(crate) struct ScopedClassic<'a> {
+    /// The commands proven so far, shared with the rest of the run.
+    pub lazy: &'a LazyBaselines,
+    /// The map's baseline test time, which sets the test timeout.
+    pub test_baseline: std::time::Duration,
+    /// The map's tests that passed alone, whose failure stops a mutant's tests.
+    pub known_tests: KnownTestsBySelection,
 }
 
 /// Make `n` build dirs whose `target/` is seeded from the baseline build dir, in parallel.
@@ -187,6 +206,7 @@ pub(crate) fn test_mutants_after_baseline(
     build_dir: BuildDir,
     timeouts: Timeouts,
     known_tests: &KnownTestsBySelection,
+    lazy: Option<&LazyBaselines>,
     options: &Options,
     console: &Console,
 ) -> Result<(OutputDir, usize)> {
@@ -196,6 +216,8 @@ pub(crate) fn test_mutants_after_baseline(
         tests_for_mutant: TestsForMutant::new(options, workspace),
         options,
         console,
+        lazy,
+        red_tree: Mutex::new(None),
     };
     let n_workers = worker_count(options, mutants.len());
     let build_dirs = lab.ready_build_dirs(build_dir, n_workers, workspace)?;
@@ -273,6 +295,10 @@ struct Lab<'a> {
     tests_for_mutant: TestsForMutant,
     options: &'a Options,
     console: &'a Console,
+    /// In a scoped run, the commands proven green so far.
+    lazy: Option<&'a LazyBaselines>,
+    /// Set when a killer's command fails with no mutant active, which stops every worker.
+    red_tree: Mutex<Option<RedTree>>,
 }
 
 impl Lab<'_> {
@@ -386,6 +412,8 @@ impl Lab<'_> {
             tests_for_mutant: &self.tests_for_mutant,
             options: self.options,
             console: self.console,
+            lazy: self.lazy,
+            red_tree: &self.red_tree,
         }
     }
 }
@@ -403,6 +431,8 @@ struct Worker<'a> {
     tests_for_mutant: &'a TestsForMutant,
     options: &'a Options,
     console: &'a Console,
+    lazy: Option<&'a LazyBaselines>,
+    red_tree: &'a Mutex<Option<RedTree>>,
 }
 
 impl Worker<'_> {
@@ -416,6 +446,9 @@ impl Worker<'_> {
         loop {
             // Not a `for` statement so that we don't hold the lock
             // for the whole iteration.
+            if self.red_tree.lock().expect("lock red tree").is_some() {
+                return Ok(());
+            }
             let Some(mutant) = work_queue.lock().expect("Lock pending work queue").next() else {
                 return Ok(());
             };
@@ -489,6 +522,12 @@ impl Worker<'_> {
         }
         if let Some(mutant) = scenario.mutant() {
             mutant.revert(self.build_dir)?;
+            if let Some(red) = self.prove_kill(&outcome, test_packages, timeouts)? {
+                self.console.scenario_abandoned(dir);
+                red.report();
+                *self.red_tree.lock().expect("lock red tree") = Some(red);
+                return Ok(outcome);
+            }
         }
         self.output_mutex
             .lock()
@@ -499,6 +538,71 @@ impl Worker<'_> {
             .scenario_finished(dir, scenario, &outcome, self.options);
 
         Ok(outcome)
+    }
+}
+
+impl Worker<'_> {
+    /// In a scoped run, prove the command a kill in `outcome` rests on, once per run,
+    /// by running it again in the build directory, which no longer holds the mutant.
+    ///
+    /// Returns the red tree, recorded as a failed baseline, if the command fails.
+    fn prove_kill(
+        &self,
+        outcome: &ScenarioOutcome,
+        test_packages: &PackageSelection,
+        timeouts: Timeouts,
+    ) -> Result<Option<RedTree>> {
+        let Some(lazy) = self.lazy else {
+            return Ok(None);
+        };
+        let Some(test) = outcome.phase_result(Phase::Test) else {
+            return Ok(None);
+        };
+        if test.is_success() || test.process_status == crate::process::Exit::Timeout {
+            return Ok(None);
+        }
+        let mut red = None;
+        lazy.prove(test.failed_test.as_ref(), &test.argv, || {
+            let scenario = Scenario::Baseline;
+            let mut output = self
+                .output_mutex
+                .lock()
+                .expect("lock output dir to prove a kill")
+                .start_scenario(&scenario)?;
+            output.message(&format!(
+                "proving with no mutant active the command a kill rested on: {}",
+                test_name(test.failed_test.as_ref())
+                    .as_deref()
+                    .unwrap_or("no test named")
+            ))?;
+            let proof = run_cargo(
+                self.build_dir,
+                self.jobserver,
+                test_packages,
+                Phase::Test,
+                timeouts.test,
+                &mut output,
+                self.options,
+                self.console,
+                None,
+            )?;
+            if proof.is_success() {
+                return Ok(true);
+            }
+            red = Some(RedTree {
+                test: test_name(test.failed_test.as_ref()),
+                command: test.argv.clone(),
+                log: output.output_dir.join(output.log_path()),
+            });
+            let mut baseline = ScenarioOutcome::new(&output, scenario);
+            baseline.add_phase_result(proof);
+            self.output_mutex
+                .lock()
+                .expect("lock output dir to add outcome")
+                .add_scenario_outcome(&baseline)?;
+            Ok(false)
+        })?;
+        Ok(red)
     }
 }
 

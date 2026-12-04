@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, hash_map::Entry};
 use std::fs::{File, OpenOptions, create_dir, read_to_string, remove_dir_all, rename, write};
-use std::io::{BufWriter, ErrorKind, Write};
+use std::io::{BufWriter, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -495,6 +495,8 @@ pub struct ScenarioOutput {
     pub diff_path: Option<Utf8PathBuf>,
     /// For a mutant, a command that tests only it, without stopping its tests early.
     pub rerun_command: Option<String>,
+    /// The test whose failure stopped the last process run with this output, if one did.
+    failed_test: Option<String>,
 }
 
 impl ScenarioOutput {
@@ -526,6 +528,7 @@ impl ScenarioOutput {
             log_file,
             diff_path,
             rerun_command: None,
+            failed_test: None,
         };
         scenario_output.message(header)?;
         Ok(scenario_output)
@@ -563,6 +566,36 @@ impl ScenarioOutput {
     /// Write a message, with a marker.
     pub fn message(&mut self, message: &str) -> Result<()> {
         write!(self.log_file, "\n*** {message}\n").context("write message to log")
+    }
+
+    /// Record that the tests were stopped because `test` failed.
+    pub(crate) fn record_failed_test(&mut self, test: String) {
+        self.failed_test = Some(test);
+    }
+
+    /// The test whose failure stopped the tests, if any, since this was last called.
+    pub(crate) fn take_failed_test(&mut self) -> Option<String> {
+        self.failed_test.take()
+    }
+
+    /// The log's length, so that what is appended after it can be read.
+    pub(crate) fn log_len(&self) -> Result<u64> {
+        Ok(self
+            .log_file
+            .metadata()
+            .context("read the log's length")?
+            .len())
+    }
+
+    /// What was appended to the log after it was `start` bytes long.
+    pub(crate) fn log_since(&self, start: u64) -> Result<String> {
+        let mut log = self.open_log_read()?;
+        log.seek(SeekFrom::Start(start))
+            .context("seek to this phase's output in the log")?;
+        let mut text = Vec::new();
+        log.read_to_end(&mut text)
+            .context("read this phase's output from the log")?;
+        Ok(String::from_utf8_lossy(&text).into_owned())
     }
 }
 
@@ -788,6 +821,8 @@ src/process.rs:248:5: replace get_command_output -> Result<String> with Ok(Strin
             duration: Duration::from_secs(1),
             process_status: Exit::Success,
             argv: vec!["cargo".into(), "test".into()],
+            failed_test: None,
+            failed_command: None,
         });
         outcome
     }
@@ -949,12 +984,16 @@ src/process.rs:248:5: replace get_command_output -> Result<String> with Ok(Strin
             duration: Duration::from_millis(1234),
             process_status: Exit::Success,
             argv: argv("build"),
+            failed_test: None,
+            failed_command: None,
         });
         outcome.add_phase_result(PhaseResult {
             phase: Phase::Test,
             duration: Duration::from_millis(5678),
             process_status: Exit::Failure(101),
             argv: argv("test"),
+            failed_test: None,
+            failed_command: None,
         });
         outcome
     }
@@ -975,7 +1014,7 @@ src/process.rs:248:5: replace get_command_output -> Result<String> with Ok(Strin
         .iter()
         .flat_map(|code| crate::visit::mutate_source_str(code, &crate::Options::default()).unwrap())
         .collect_vec();
-        assert!(!mutants.is_empty());
+        assert_ne!(mutants, [] as [Mutant; 0]);
         let temp_dir = TempDir::new().unwrap();
         let mut output_dir = OutputDir::new(temp_dir.path().try_into().unwrap()).unwrap();
         let outcomes = mutants
@@ -1004,5 +1043,35 @@ src/process.rs:248:5: replace get_command_output -> Result<String> with Ok(Strin
              final outcomes.json {final_len} bytes ({} bytes/outcome)",
             final_len / N as u64
         );
+    }
+
+    /// A scenario's output, with its log in the temporary directory `tmp`.
+    fn scenario_output_in(tmp: &TempDir) -> ScenarioOutput {
+        let dir: &Utf8Path = tmp.path().try_into().unwrap();
+        create_dir(dir.join("log")).unwrap();
+        ScenarioOutput::open(dir, "scenario", None, "a scenario").unwrap()
+    }
+
+    // the integration tests reach these through a child process that the mutant id
+    // does not reach, so only an in-process test catches their mutants quickly
+
+    #[test]
+    fn the_test_that_stopped_a_phase_is_taken_once() {
+        let tmp = tempdir().unwrap();
+        let mut output = scenario_output_in(&tmp);
+        assert_eq!(output.take_failed_test(), None);
+        output.record_failed_test("tests::stops".to_owned());
+        assert_eq!(output.take_failed_test().as_deref(), Some("tests::stops"));
+        // a later phase does not inherit the stop
+        assert_eq!(output.take_failed_test(), None);
+    }
+
+    #[test]
+    fn log_since_reads_only_what_was_appended_after_the_length() {
+        let tmp = tempdir().unwrap();
+        let output = scenario_output_in(&tmp);
+        let start = output.log_len().unwrap();
+        write!(output.open_log_append().unwrap(), "this phase's output").unwrap();
+        assert_eq!(output.log_since(start).unwrap(), "this phase's output");
     }
 }

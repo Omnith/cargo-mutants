@@ -11,14 +11,29 @@ use serde_json::{Value, json};
 use crate::Options;
 use crate::mutant::Mutant;
 use crate::path::Utf8PathSlashes;
+use crate::scope::ScopeRecord;
 use crate::source::SourceFile;
 
 /// Return a string representation of a list of mutants.
 ///
 /// The format is controlled by the `emit_json`, `emit_diffs`, `show_line_col`, and `colors` options.
-pub fn list_mutants(mutants: &[Mutant], options: &Options) -> String {
+/// With `scope`, from `--base-coverage`, each JSON entry gains `selection_reason`.
+pub fn list_mutants(mutants: &[Mutant], options: &Options, scope: Option<&ScopeRecord>) -> String {
     if options.emit_json {
-        mutants_to_json_string(mutants)
+        let list: Vec<Value> = mutants
+            .iter()
+            .map(|mutant| {
+                let mut json = mutant.to_json();
+                if let Some(reason) = scope.and_then(|scope| scope.reason(mutant)) {
+                    json.as_object_mut().expect("a mutant is an object").insert(
+                        "selection_reason".to_owned(),
+                        serde_json::to_value(reason).expect("Serialize reason"),
+                    );
+                }
+                json
+            })
+            .collect();
+        serde_json::to_string_pretty(&list).expect("Serialize mutants")
     } else {
         // TODO: Do we need to check this? Could the console library strip them if they're not
         // supported?

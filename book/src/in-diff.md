@@ -52,3 +52,9 @@ In this diff, we've added a new function `two` to `src/lib.rs`, and the existing
 +    }
  }
 ```
+
+## Selecting what the diff can affect
+
+`--in-diff` tests only the mutants on the lines the diff changed. To also test the mutants whose
+tests executed changed code, add `--base-coverage` with a coverage map from an earlier run. See
+[Scoping a diff with a coverage map](coverage-scope.md).
