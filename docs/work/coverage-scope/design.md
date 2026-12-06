@@ -20,26 +20,30 @@ not restate them.
 ## User outcome
 
 A maintainer passes a coverage map from a full run on the main branch, and the diff from the map's
-tree to the branch's head. The fork selects the mutants the diff can affect. For an edit wholly
-inside the body of a production function, that is the changed lines' mutants and every mutant whose
-tests executed the function on the main branch. Any change to test-only code selects the mutants
-that its own test target's tests executed. Any other change in a Rust file selects every mutant of
-the file's package and of the packages that depend on it. It records why it selected each mutant.
-When it cannot place a change, or the diff does not start at the map's tree, it runs every mutant
-and says which input. A scoped run also skips the parts of the front half that the map already
-answers. **This outcome said every mutant whose tests executed a changed or deleted line. That was
-wrong:** a line outside a function body, such as a new impl, is executed by no test, and its effect
-reaches tests that never ran it (decision of 2026-12-03). **It then sent every change outside a
-body to the package rule. That was wrong for test-only code:** a test-only change reaches only its
-own test target (the second decision of 2026-12-03). **It then let a test added select nothing, and
-let an item that only its name reaches select only the code that names it. That was wrong:** each
-such rule needed a list of the channels a change can reach past its item, and five reviews kept
-finding entries missing from the list (the decision of 2026-12-04).
+tree to the branch's head. The fork selects the mutants the diff can affect. A change to test-only
+code selects the mutants that its own test target's tests executed. Any other change in a Rust file
+selects every mutant of the file's package and of the packages that depend on it, and every mutant
+their tests executed. A line that holds only a comment selects nothing. It records why it selected
+each mutant. When it cannot place a change, or the diff does not start at the map's tree, it runs
+every mutant and says which input. A scoped run also skips the parts of the front half that the map
+already answers. **This outcome said every mutant whose tests executed a changed or deleted line.
+That was wrong:** a line outside a function body, such as a new impl, is executed by no test, and
+its effect reaches tests that never ran it (decision of 2026-12-03). **It then sent every change
+outside a body to the package rule. That was wrong for test-only code:** a test-only change reaches
+only its own test target (the second decision of 2026-12-03). **It then let a test added select
+nothing, and let an item that only its name reaches select only the code that names it. That was
+wrong:** each such rule needed a list of the channels a change can reach past its item, and five
+reviews kept finding entries missing from the list (the decision of 2026-12-04). **It then let an
+edit wholly inside a production function's body select only the mutants whose tests executed the
+function. That was wrong:** a mutant elsewhere can change control flow so that a test reaches the
+edited function, and the map records only the run without the mutant (the decision of
+2026-12-07).
 
 ## Measured
 
 Entries 1 to 18 are dated 2026-12-01, entries 19 to 21 2026-12-02, entries 22 to 25 2026-12-03,
-and entry 26 and entry 25's restatement 2026-12-04. Entries 1 to 14 were read at `16fb08b` in
+entry 26 and entry 25's restatement 2026-12-04, and entries 28 to 30 2026-12-07. Entry 27 is
+reserved for plan Task 37's measurement. Entries 1 to 14 were read at `16fb08b` in
 `~/repos/cargo-mutants-wt-cvs`, which is the rev `jast-platform` pins. `R=16fb08b`. Entries 15 to
 17 ran outside the fork. Entries 15 to 19 measured inputs to rules that the decision of 2026-12-03
 deletes. They stay as the record of why those rules existed.
@@ -711,7 +715,8 @@ pub fn b(n: u32) -> u32 {
 
 So on formatted code no body shares a line with its signature, and the body rule's line test
 loses nothing. On code written one function to a line, such as this fork's own test fixtures, an
-edit to the body is an edit to the signature's line, and takes the package rule.
+edit to the body is an edit to the signature's line, and takes the package rule. No rule reads
+this entry since the decision of 2026-12-07 deleted the body rule. It stays as the record.
 
 **25. With the rule of 2026-12-04, column T, `core` runs full on all 20 of rbp's last 20 code
 merges. On their test-only changes alone it reaches the package rule on none: each takes the
@@ -837,7 +842,7 @@ skip, and crate roots read from the package. The first two are in Part 2.
 **What it does not show.** The probe counts merges, not mutants or seconds. A target-rule
 selection's size needs a map. It treats every function as one the map holds a record of, so
 `unknown_function` never fires. It reads `cfg(test)` from attributes, not from a `--cfg` the gate
-passes. Plan Task 30 measures with maps.
+passes. Plan Task 37 measures with maps.
 
 **`62ee212a` was miscounted.** The probe read a field's doc comment as a change to the type's
 definition: `/// Every CDN link's lifetime.` on `CdnConfig::link_ttl_seconds`, `config.rs:2439` at
@@ -864,7 +869,7 @@ ordering is what the decision of 2026-12-04 rests on.
 | Input | What it does | What is known |
 |---|---|---|
 | The pathspec | a changed file no crate root reaches runs every mutant (Part 4). A consumer leaves out of the diff only the paths it shows no test reads | `infra/` and `scripts/` cannot be left out whole. rbp's tests read files under both by literal path, among them `infra/ploi/api-env.keys` (`config.rs:5122`), `infra/ploi/nginx-jast-api.conf` (`api/upload_session.rs:1126`) and `scripts/api-env-preflight.py` (`config.rs:5052`). `scripts/mutants-invocations.sh`, which `915e4b39` changes, is named by no Rust literal. The whole merge already runs full on all 20, so the pathspec moves only the test side: a merge that changes a file a test reads runs every mutant |
-| Completeness | in an incomplete selection, a body mark that reaches no test runs every mutant (`unobserved_change`) | each selection's `complete` flag is in the map. Plan Task 30 records it |
+| Completeness | none since the decision of 2026-12-07. In an incomplete selection, a body mark that reached no test ran every mutant (`unobserved_change`). The body rule, the input and the map's `complete` flag are deleted | nothing to record |
 | Lag | the diff starts at the map's tree, so a code merge between C and B is part of the diff. One lagged code merge nearly always runs `core` full | rbp's Measured 22 simulates the gate on `main` at the unloaded full-gate runtime: lag 0 on 20 of 21 Rust merges, and 2 on the other. At four times that runtime, lag 0 on 16. The CI runtime is not measured (rbp Open question 3). So at today's runtime the cost is small |
 
 Re-derive the paths rbp's Rust code names, at `8f7deccb`:
@@ -909,6 +914,79 @@ for `Packages` and `Changes`, which Task 24's `rules.rs` imports. The integratio
 | `coverage_scope_list_runs_a_proc_macro_s_package_and_its_dependents_…`, the rewrite of plan Task 26 Step 6 | fails at `assert_ne!(packaged, [])`: no listed mutant has kind `package` |
 | `coverage_scope_map_links_a_killer_that_ran_where_coverage_could_not_see_to_its_function_…` | passes. With the `link_plan_tests` call in `build_map` commented out, it fails at its `assert!`. Restored with an edit |
 
+**28. The soundness review of `04ee752` broke the body rule and four other rules, each end to
+end.** Measured 2026-12-07 by that review, at `04ee752`. The orchestrator relayed each probe and
+its result. They were not run again for this entry. Plan Tasks 28 and 30 to 33 make each probe a
+regression test through `select` or `--list`, and record its RED.
+
+| Finding | The probe | What it showed |
+|---|---|---|
+| F1 | `g(x) = x + 1`; `h(n) = if n == 0 { 7 } else { g(n) }`; test `t`: `h(0) == 7`; test `tg`: `g(5) == 6`. At H the body of `g` gains `if x == 0 { return 7; }` | the map gives `g` the plan `[tg]`. The mutant `==` → `!=` in `h` has the plan `[t]`, and `t` catches it at C. The scoped list selected 5 mutants, 3 `in_diff` and 2 `test tg`, and not `h`'s. The unscoped run at H printed `MISSED src/lib.rs:9:10: replace == with != in h` |
+| F2 | a test file is deleted between C and B, outside the diff | `b`'s only killer is gone, and no `base_differs` fires. `check_base` (`select.rs:176-195`) checks that every file the base tree indexes is in the map, and never the reverse |
+| F3 | member `a` depends on `ext`, a path crate the workspace excludes, which depends on member `b`. A change to `b` | 0 mutants of `a` selected. `depends_on` (`scope/mod.rs:568-577`) and `compile_time_packages` (`workspace.rs:289-328`) stop at a package outside the workspace |
+| F4 | a tree macro `make` hidden behind `use make as mk;` | step 5 knew a tree macro only by its definition's name, so it did not see `mk!` as a tree macro |
+| F5 | `#[cfg(test)]` deleted before an inherent `len`, which then shadows a trait method in production | 0 mutants selected. The deleted line is test-only, so it took the target rule (`tree.rs:261-262`, `rules.rs:231-238`). The lines that became production are not changed lines |
+
+**29. `cargo metadata --no-deps` drops the edge through a package outside the workspace. The
+resolved graph keeps it, at a cost under 1.5 s on rbp.** Measured 2026-12-07. The fork reads
+metadata with `--no-deps` (`workspace.rs:111-112`), so `metadata.resolve` is `None` there. A
+scratch workspace in `/tmp/cvs-f3probe/ws` held F3's shape: members `a` and `b`, `ext` excluded, `a`
+depends on `ext`, and `ext` on `b`:
+
+```
+$ cargo metadata --format-version 1 --offline > full.json
+$ cargo metadata --format-version 1 --offline --no-deps > nodeps.json
+workspace members ['a', 'b']
+a -> ['ext']
+b -> []
+ext -> ['b']
+no-deps: a depends on ['ext'] packages ['a', 'b']
+```
+
+The first four lines are `full.json`'s `resolve.nodes`. With `--no-deps`, `ext` is not a package,
+so no walk can reach `b` from `a`. The cost, on `jast-platform` at `0f64ebda`, two runs each,
+`/usr/bin/time -p`, `--locked --offline`:
+
+| Command | Run 1 | Run 2 |
+|---|---|---|
+| `cargo metadata --format-version 1 --no-deps` | 0.08 s | 0.02 s |
+| `cargo metadata --format-version 1` | 1.22 s | 0.36 s |
+
+The resolved graph held 832 packages, against the 11 members. The second run is the warm one.
+
+Without a lockfile, `--locked` gives no graph. A copy of the scratch workspace with its
+`Cargo.lock` removed:
+
+```
+$ cargo metadata --format-version 1 --locked --offline >/dev/null; echo "exit:$?"
+error: cannot create the lock file /private/tmp/cvs-f3probe/lockless/Cargo.lock because --locked was passed to prevent this
+exit:101
+```
+
+`ls testdata/*/Cargo.lock` matches no file at `04ee752`: every test tree is in this case.
+
+**30. A comment rule that leaves out doc comments keeps about one seventh of rbp's comment-only
+file changes.** Measured 2026-12-07. rbp's split simulation of that day
+(`~/.local/share/jast-rbp-notes/split-measure-2026-12-07/`, fix `f3` in `scripts/sim4.py`) treats
+every comment line as no change outside the files utoipa reads, doc comments included. Its input
+`m4.json` classifies each changed line of `apps/backend-core/src` over rbp's last 40 merged code
+pull requests. A throwaway script, `/tmp/cvs-f3probe/f3split.py`, took each file change with no
+production code line and at least one comment line, and asked whether any changed line starts with
+`///`, `//!`, `/**` or `/*!`:
+
+```
+$ python3 -I /tmp/cvs-f3probe/f3split.py ~/repos/om-jastusa/remote-build-platform-v2 \
+    ~/.local/share/jast-rbp-notes/split-measure-2026-12-07/m4.json
+files with no production code line and a comment line: 84 in 33 PRs
+  of those, with a doc-comment line changed: 72
+  with plain comments only (test lines aside): 12 in 9 PRs
+```
+
+So 12 of the 84 file changes hold plain comments only. The test is a prefix match on each changed
+line, test lines included, so it can only count a file as holding a doc comment too often. The
+simulation's `f3` gain is not split by kind of comment. The script and the scratch workspace are
+deleted.
+
 ### rbp's citations of this fork at `16fb08b`
 
 Every other citation in rbp's design resolves at `16fb08b`. These do not:
@@ -952,11 +1030,14 @@ and its default for every kind it did not enumerate was "marks nothing". Each ru
 its kinds. The selector was only as sound as the list was complete, and the list was not complete
 after three reviews.
 
-**Soundness now comes by construction.** The body rule rests on one claim: a line wholly inside a
+**Soundness now comes by construction.** The body rule rested on one claim: a line wholly inside a
 function's body changes what that function does when it runs, and nothing else. Coverage records
 which tests ran it. Every change outside that claim takes the package rule, which needs no rule per
-kind. Each finding becomes a row the new rules cover without a case of their own. Measured 22 runs
-the probes against the tree before the inversion:
+kind. **That claim held, and the conclusion drawn from it was wrong.** Coverage records the tests
+that ran the function without a mutant. A mutant elsewhere can send a test into the function that
+no test ran there at the map (Decision, 2026-12-07). Each finding becomes a row the new rules
+cover without a case of their own. Measured 22 runs the probes against the tree before the
+inversion:
 
 | Finding | The change | Covered by |
 |---|---|---|
@@ -968,7 +1049,7 @@ the probes against the tree before the inversion:
 | `p10` | a file of `deep`, reached through `member` → `../vendor/inner` → `../deep` with `vendor` excluded | `unreached_file` |
 | `p14`, `s3` | `Cents(pub u32)` to `Cents(pub i64)`, with a `none`-plan `+` → `-` mutant in `twice`, which reaches the field without naming the type | package rule |
 | `p8` | `pub use crate::ext1::Speak as _;` to `ext2`, which a consumer reads through `use crate::prelude::*;` | package rule |
-| M1 | a test helper changes, and the scoped run reuses the map's concurrency verdict | the verdict holds only when every mark is a body edit of production code (Part 6, step (a)) |
+| M1 | a test helper changes, and the scoped run reuses the map's concurrency verdict | a scoped run never reuses the verdict (Part 6, step (a)). **This row said the verdict holds when every mark is a body edit of production code. The decision of 2026-12-07 deleted the body rule, and the reuse with it** |
 | M2 | `Cargo.lock` changes between C and B | `build_inputs_differ` (Part 1) |
 | M3 | `rustc`, `RUSTFLAGS` or the build target changes after the map | `toolchain_differs` (Part 1) |
 
@@ -988,9 +1069,10 @@ the body rule, the package graph, the build inputs and the map checks need:
 | the `because` field of the `test` reason, and the `displaced` reason | Part 5. Every `test` reason is a mark on a function now |
 
 **What the decision keeps.** The map's checks fail closed, as before: `version_differs`,
-`arguments_differ`, `config_differs`, `machine_differs`, `unobserved_change` and
-`mutant_not_in_map`, the completeness of each selection (`NoProfile`), and the concurrency-verdict
-gate. M1 to M3 add to them (Part 1, Part 6). The macro probe's result stays only as Measured 16: no
+`arguments_differ`, `config_differs`, `machine_differs` and `mutant_not_in_map`. M2 and M3 add to
+them (Part 1). **This paragraph also kept `unobserved_change`, the completeness of each selection
+for a body mark, and the concurrency-verdict gate. The decision of 2026-12-07 deleted all three
+with the body rule:** each served a body mark only. The macro probe's result stays only as Measured 16: no
 rule reads it. **This paragraph kept `lagged_span`, `test_not_in_tree` and the line map. That was
 wrong:** they checked only what a change marked (adversarial HIGH 1 of `d013e25`). The second
 decision replaces them with `base_differs`.
@@ -999,7 +1081,8 @@ decision replaces them with `base_differs`.
 
 **A change outside a function body now runs its package and its dependents.** Under the old rules
 such a change marked the functions that name or call what changed. So the unit of scoping is now
-the Cargo package, not the module or the item. For rbp's Phase B:
+the Cargo package, not the module or the item. Since the decision of 2026-12-07, an edit inside a
+body runs its package too. For rbp's Phase B:
 
 | rbp's design says | After this decision |
 |---|---|
@@ -1021,7 +1104,7 @@ The first command gives the scoped count and its reasons. The second gives the f
 The measure is their ratio per pull request. It needs a map whose tree C is the pull request's base
 B, and `pr.diff` from C to the pull request's merge. rbp holds no map of a past base, so the
 harness first writes one: a full `--test-selection=coverage` run of the invocation at B. For `core`
-that costs about one full `core` run per pull request (rbp Measured 1). Plan Task 30 runs it, with
+that costs about one full `core` run per pull request (rbp Measured 1). Plan Task 37 runs it, with
 rbp's decision 7 triggers applied before the fork sees the diff. It builds maps only where the
 diffs alone leave the answer open (Decision, 2026-12-04, The predicted speedup). Measured 27 holds
 the result. **This paragraph ran a map for each of the last 20 merges. That was wrong once Measured
@@ -1088,19 +1171,22 @@ was never complete. The decision of 2026-12-04 deletes them. The next section ho
 ### Decision, 2026-12-04: the body rule, the target rule and the package rule
 
 Kane, 2026-12-04, on the fifth review of `557b6e2`: build the test-only rule only. **The rule has
-four parts, and none of them lists a kind of change:**
+three parts, and none of them lists a kind of change:**
 
 | Part | The changed line | Result |
 |---|---|---|
-| 1. The body rule | wholly inside the body of a production function the map knows, in no item nested in the body and in no invocation of a macro the tree defines | the tests that executed the function at C. A `const fn`, a function of a build script and a function of a compile-time package take the package rule instead (`compile_time`) |
-| 2. The target rule | any line of test-only code: under `cfg(test)`, in a `#[test]` function, or in a file that only test, bench or example roots reach | the mutants whose plans hold a test of its own target, the `all`-plan mutants of a selection that holds one, and, for a library's or a binary's own unit tests, the crate's `none`-plan mutants |
-| 3. The package rule | any other line of a Rust file | every mutant of its package and of the packages that depend on it, and every mutant a test of those packages executed at C (Open question 9) |
-| 4. Full | a build input, a file no crate root reaches, a base that is not the map's tree (`base_differs`), or a map check that fails | every mutant |
+| 1. The target rule | any line of test-only code: under `cfg(test)`, in a `#[test]` function, or in a file that every crate root reaches only through a `#[cfg(test)]` module or from a test, bench or example root | the mutants whose plans hold a test of its own target, the `all`-plan mutants of a selection that holds one, and, for a library's or a binary's own unit tests, the crate's `none`-plan mutants |
+| 2. The package rule | any other line of a Rust file that holds a token | every mutant of its package and of the packages that depend on it, and every mutant a test of those packages executed at C (Open question 9) |
+| 3. Full | a build input, a file no crate root reaches, a base that is not the map's tree (`base_differs`), or a map check that fails | every mutant |
+
+**This table had a fourth part first, the body rule: an edit wholly inside a production function's
+body marked only the tests that executed the function at C. That was wrong:** a mutant elsewhere
+can send a test into the edited function (Decision, 2026-12-07).
 
 `cfg(any(test, feature = "testing"))` is production code for this partition, because a feature can
-compile it into another package's build. It is test support for the concurrency verdict (Part 6,
-step (a)). A line that holds no token, such as a blank line or a `//` comment, changes nothing the
-compiler reads, and marks nothing.
+compile it into another package's build. A line that holds no token, such as a blank line or a `//`
+comment, changes nothing the compiler reads, and marks nothing. A line the diff leaves unchanged
+marks only when its place differs between the trees (Part 2).
 
 **Why.** The fifth review of `557b6e2` found six HIGH holes. Each sat in a rule that narrowed the
 package rule for production code:
@@ -1116,8 +1202,8 @@ package rule for production code:
 
 The test-only rule had none. **Each narrowing rule needed an enumeration of the global channels a
 change can reach past its item, and five reviews kept finding entries missing from it.** The rule
-above enumerates nothing. A line is in a body, in test-only code, or neither. Measured 25 shows
-what the narrowing bought: 2 or 3 of rbp's last 20 code merges.
+above enumerates nothing. A line is in test-only code, or it is not. Measured 25 shows what the
+narrowing bought: 2 or 3 of rbp's last 20 code merges.
 
 **What the decision deletes.** None of it was built. The second decision of 2026-12-03 designed
 it, and the plan's Task 24 of that day planned it:
@@ -1132,22 +1218,25 @@ it, and the plan's Task 24 of that day planned it:
 | the list of channels past an item, and of the nested items that reach past a block | an impl, an item macro, a `macro_rules!`, an `extern` block, a trait item, a linker attribute, a derive other than the standard library's. Every item nested in a body now takes the package rule, whatever its kind |
 | a test added selects nothing, and a test removed or ignored marks itself | the target rule takes both |
 
-**What it keeps.** The body rule and its `compile_time` guard. The target rule. The package rule,
-with clauses 2 and 3. The diff from C and `base_differs`. `unreached_file`, `build_input` and the
-map checks, `toolchain_differs` and `build_inputs_differ` among them (Part 1). `included_file` for
-a `.rs` file another crate reads as data. `renamed_file`.
+**What it keeps.** The target rule. The package rule, with clauses 2 and 3. The diff from C and
+`base_differs`. `unreached_file`, `build_input` and the map checks, `toolchain_differs` and
+`build_inputs_differ` among them (Part 1). `included_file` for a `.rs` file another crate reads as
+data. `renamed_file`. **This list kept the body rule and its `compile_time` guard first. The
+decision of 2026-12-07 deleted both.**
 
 **Why it is sound.** A test's run at H is the same as its run at C up to the first operation whose
-meaning the change altered (the first-principles table above). A line wholly inside a production
-function's body, in no nested item and in no tree macro's invocation, changes what that function
-does when it runs, and nothing else. Coverage at C recorded every test that ran it. A test-only
-line compiles only into its own target's test binary, so only that target's tests can diverge.
-Every other line takes the package rule, and Cargo compiles it into nothing outside the package
-and its dependents. A file no root reaches, a build input, or a base that is not C runs every
-mutant. Part 2's residuals are the rule's assumptions, not kinds it lists.
+meaning the change altered (the first-principles table above). A test-only line compiles only into
+its own target's test binary, so only that target's tests can diverge. Every killer of a mutant at
+C is in that mutant's plan (Part 1), so a weakened test of the target is found through the plans
+that hold it. Every other line that holds a token takes the package rule, and Cargo compiles it
+into nothing outside the package and its dependents. A file no root reaches, a build input, or a
+base that is not C runs every mutant. Part 2's residuals are the rule's assumptions, not kinds it
+lists. **This paragraph first argued that a line wholly inside a production function's body changes
+only what that function does, so the tests coverage saw run it are the ones that can diverge. That
+was wrong** (Decision, 2026-12-07).
 
 **The production side rests on package boundaries.** With this rule, `core` runs full on any
-production change outside a function body in `backend-core` or in a package it depends on. The
+production change in `backend-core` or in a package it depends on. The
 selector cannot narrow that change without a list of channels, and the list is what failed. So
 the lever is how the code is packaged and how its types couple, not the selector. A type that
 `domain` or `ports` defines, changed outside a body, reaches every layer that depends on them.
@@ -1164,11 +1253,156 @@ at `docs/work/increment-3/mutation-gate-scope/` holds it (Open question 12).
 | production code outside a body in `backend-core` or a package it depends on, with no build input | 13 |
 
 **The predicted speedup for rbp.** None on a whole merge of the last 20: each runs the full `core`
-invocation, as today. The rule gains on a pull request that changes only test code, or only the
-bodies of production functions. On the test side alone, every one of the 20 takes the target rule.
-How much of `core` a target-rule selection runs depends on the target. An integration target such
-as `tests/pg.rs` may run a part of it. The library's own unit tests may run most of it. Only a map
-shows it, and plan Task 30 measures it.
+invocation, as today. The rule gains on a pull request that changes only test code, or only
+comments. On the test side alone, every one of the 20 takes the target rule. How much of `core` a
+target-rule selection runs depends on the target. An integration target such as `tests/pg.rs` may
+run a part of it. The library's own unit tests may run most of it. Only a map shows it, and plan
+Task 37 measures it. **This paragraph also named a pull request that changes only the bodies of
+production functions. The decision of 2026-12-07 sends such a change to the package rule.**
+
+### Decision, 2026-12-07: no body rule
+
+Kane, 2026-12-07, with the orchestrator, on the soundness and correctness reviews of `04ee752`.
+**Every change in a Rust file that is not test-only, and that holds a token, takes the package
+rule. The body rule is deleted** (option A).
+
+**Why.** The body rule held that an edit wholly inside a production function's body changes only
+what that function does when it runs, so the tests coverage saw run it at C are the only ones that
+can diverge. The claim about the function is true. The conclusion was wrong. Coverage at C records
+the run without any mutant. A mutant changes control flow, and with it which functions a test
+reaches. So a test can reach the edited function only when a mutant elsewhere is applied, and the
+map never saw that run. Measured 28, F1:
+
+```
+g(x) = x + 1
+h(n) = if n == 0 { 7 } else { g(n) }
+test t:  h(0) == 7
+test tg: g(5) == 6
+```
+
+| Step | What happens |
+|---|---|
+| at C | the map gives `g` the plan `[tg]`. The mutant `==` → `!=` in `h` has the plan `[t]`. With it, `t` calls `g(0)`, gets 1, and fails: caught |
+| at H | the body of `g` gains `if x == 0 { return 7; }`. With the mutant, `t` calls `g(0)`, gets 7, and passes: missed |
+| the body rule | marks `g`, whose tests at C are `[tg]`. It selects `g`'s mutants and the changed lines'. `h`'s mutant keeps its verdict from C, caught. The scoped list selected 5 mutants: 3 `in_diff`, 2 `test tg` |
+| an unscoped run at H | `MISSED src/lib.rs:9:10: replace == with != in h` |
+
+**What a sound body rule would need, and why neither is built.**
+
+| Way | Why not |
+|---|---|
+| coverage of each mutated run | it knows which tests reach `g` with each mutant applied. That is a run per mutant with coverage, which costs more than the full run it would scope |
+| a static call graph: every function that can call `g`, and every mutant in them | it must resolve calls through traits, generics, closures, function pointers and macros. That is the enumeration five reviews broke |
+
+**What it deletes.** The body rule and everything only it reads:
+
+| Deleted | It was |
+|---|---|
+| the body rule, `Mark::Body`, `Rules::body` and `Rules::base_function` | Part 2's body rule, and the mapping of a head function to its base function |
+| `Place::Body`, `Place::InBodyItem` and `Place::OutsideBody`, which become one `Place::Production` | the three places a production line could hold |
+| the macro-name step (old step 5), `Tree::macro_names`, the indexer's macro names and `Opaque` | the step that sent a line in a nested item or a tree macro's invocation to the package rule. F4 broke it with `use make as mk;`. It read only production lines inside a body, so it is dead. A test-only line took the target rule before it |
+| the `compile_time` step (old step 6), `Packages::compile_time`, `FnItem::const_fn`, and the scope's call of `compile_time_packages` | the guard that sent a body edit of code run at build time to the package rule. Every production line takes the package rule now |
+| `FnItem::body`, `FnItem::opaque` and `FnItem::support`, `is_cfg_support` and the indexer's and the walk's `support` | the body's lines, its opaque ranges, and test support, which only the concurrency verdict read |
+| `verdict_holds`, `ScopeRecord::verdict_holds`, `map_verdict`, `FrontHalf::concurrent_baseline`, `Source`, and the map's `test_jobs` and `concurrent_baseline_passed` | the reuse of the map's concurrency verdict (below) |
+| `ScopeRecord::marked_tests`, `Located::marked_tests`, and the `marked_tests` argument of `wanted_test` | the tests a body mark reached, for step (c) |
+| the `test`, `unplanned` and `unreached` reasons, and the `unobserved_change` input | the reasons a body mark gave, and its check of an incomplete selection |
+| the `outside_body`, `item_in_body`, `compile_time` and `unknown_function` causes, which become `production` | the four ways a production line took the package rule |
+| the map's `selections[].functions`, `complete`, `MapFunction`, `MapExtent`, `link_plan_tests`, and the tree's function index: `FnItem`, `Tree::function_at`, `functions_in` and `functions`, and the paths the indexer builds | the body rule's lookup of a function's tests. No other rule reads them. The package and target rules read each mutant's plan, which holds every killer (Part 1) |
+
+**The concurrency verdict has no reuse left.** It held only when every mark was a body edit of
+production code that is not test support. Without body marks it holds only for a diff that marks
+nothing: every changed line holds no token, or is test-only code that only a build script reaches.
+Such a diff selects only `in_diff` mutants whose span holds a changed token-free line, such as a
+whole-body replacement around an edited comment. That case is rare and small, and re-measuring it
+costs one concurrent baseline. A package-rule or target-rule change re-measures concurrency anyway.
+So a scoped run always runs the concurrent baseline or the jobs probe, as an unscoped run does.
+
+**What it costs.** Nothing on rbp's last 20 code merges. Measured 25's column T already ran `core`
+full on all 20, and sent every test side to the target rule. The body rule scoped no whole merge
+there. rbp's split simulation of 2026-12-07 already models every production change at package
+granularity (Measured 30's source). So the speedup rests, as before, on the target rule, on
+comment-only changes, and on how rbp splits `backend-core` into packages.
+
+**The reviews of `04ee752`, folded.** The soundness review demonstrated five findings end to end
+(Measured 28). The correctness review raised two MEDIUM findings and seven LOW ones.
+
+| Finding | The fold |
+|---|---|
+| F1: the body rule fails open | the body rule is deleted (above). Plan Task 28 |
+| F2: `check_base` checks one direction only | every file the map names must be a file the base tree indexes. A file the diff deletes is indexed at the base from the diff's own text, so it needs no exception (Part 2, The base is the map's tree). Plan Task 30 |
+| F3: dependents stop at a package outside the workspace | the package rule's dependents, and `compile_time_packages`, walk the resolved dependency graph through every package (Part 2, The package rule). Plan Task 31 |
+| F4: a tree macro behind `use … as` | the step is deleted with the body rule. It read only production lines inside a body, and a test-only line took the target rule before it. Plan Task 28 |
+| F5: adding or removing `#[cfg(test)]` moves code between production and test | a line the diff leaves unchanged whose place differs between the trees is read as changed on both sides (Part 2, A line can change place without changing). Plan Task 32 |
+| MEDIUM: a renamed file's lookups use the head path | each lookup in the base tree and in the map takes the base path from `FileChange::base_path`. A rename with no hunks takes the rename rule (Part 2, The reader). Open question 17 is closed by it. Plan Task 33 |
+| MEDIUM: Open question 19, step (c) collects tests the map does not list | the code stays. Part 6 step (c) is corrected, and says why. The test is renamed, and asserts the property. The related gap is Open question 20. Plan Task 28 |
+| LOW: `CrateRoot::proc_macro`, `CrateRoot::name` and `FnItem::crate_path` are dead | deleted, with the assertions that pin them. Plan Tasks 28 and 29 |
+| LOW: `Cause::kind` exists only for the test renderers | deleted. The renderers read the serde tag through `serde_json::to_value`. Plan Task 28 |
+| LOW: the `// a note` row cannot fail | a resolution that runs every mutant renders as `full <kind>`, so an expected empty set fails on it. Plan Task 28 |
+| LOW: no `of_target` row has a second package's library unit test | a row for it. Plan Task 34 |
+| LOW: three stale design sentences | the first cause, the test-only definition and the position lookup for target-rule candidates, each corrected in Part 2 |
+| LOW: `select` is `pub(crate)`, and `Resolution::marked` is `pub(crate)` | both private: each has one reader, its own module's tests. `Resolution::marked` is under `#[cfg(test)]` already. Plan Task 28 |
+| LOW: two `normalize` helpers treat a leading `..` apart | one helper, `literals::normalize`, which gives `None` above the tree root. A `#[path]` or an `include!` that climbs above the root then names no file, as before. Plan Task 34 |
+
+**F5's fix is wider than the one the orchestrator relayed.** The relayed fix had two parts: a line
+is test-only only when its item is test-only in both trees, and a changed line among a test item's
+attribute lines takes the package rule. That fix holds for F5's probe. It misses two shapes, read
+from the code and not run:
+
+| Shape | Why the relayed fix misses it |
+|---|---|
+| a test module's closing `}` moves below a production `impl` | the only changed lines are the two `}` lines. Each sits in the test module, which is test-only in both trees, and neither is an attribute line. The `impl` becomes test-only, and production loses it |
+| the `/*` and `*/` lines around production code are deleted | the changed lines hold no token, so they mark nothing (`token_lines`, `tree.rs:918-934`; `Rules::file`, `rules.rs:154-161`). The code between them becomes production and is no changed line |
+
+So Part 2 compares the place of every line the diff leaves unchanged. It names no attribute and no
+delimiter. F5's probe is one of its regression rows, and the two shapes above are the others.
+
+### Decision, 2026-12-07: comment-only lines
+
+Kane, 2026-12-07, from rbp's split simulation, where comment-only hunks were the largest single gain
+(Measured 30's source, fix `f3`). **A changed line that holds no token marks nothing. A doc comment
+holds a token, so it takes its item's rule: the package rule in production code, the target rule in
+test-only code.** This is option 1 below.
+
+**The rule already holds for a plain comment.** `token_lines` (`tree.rs:918-934`) tokenizes each
+file with `proc_macro2`, which drops `//` and `/* */` comments and keeps doc comments as `#[doc]`
+attributes. A string literal holds a token on each of its lines. Step 3 of Part 2 sends a line with
+no token to nothing. Open question 16 (a) kept that on 2026-12-04. So no code changes for it. What
+changes is that it can fail: Part 2's comparison of unchanged lines catches the `/*` and `*/` shape
+above, which this rule alone missed.
+
+**A doc comment is different.** `///` and `//!` are `#[doc = "…"]` attributes. Three readers see
+them:
+
+| Reader | What a doc change does |
+|---|---|
+| rustdoc's doctests | a code block in a doc comment is a test. Adding, removing or editing one changes the tests that run |
+| a derive or attribute macro that reads docs | utoipa's `ToSchema`, `IntoParams` and `#[utoipa::path]`, and clap's derives, put the doc text into the code they emit, which a test can read |
+| `#[doc = include_str!(…)]` | it is an attribute with a macro call, not a doc comment. Its file is not Rust, so a change to it runs every mutant (`unreached_file`) |
+
+| Option | The rule | Its argument |
+|---|---|---|
+| **1 (adopted)** | a doc-comment line takes its item's rule, as any token does | needs no argument beyond the partition. It costs the comment rule most of its gain on rbp: 72 of the 84 comment-only file changes Measured 30 found hold a doc comment |
+| 2, as stated | a doc-comment change on an item with no code block, under no derive or attribute macro, marks nothing | "under no macro that reads docs" needs a list of the macros that read docs. That is the enumeration five reviews broke |
+| 2s, strict | a doc-comment line marks nothing when its item and every item around it carry no attribute other than doc comments, no macro invocation holds it, and its doc text holds no code block at the base and at the head | needs no list. Any attribute disqualifies, so no list of which macros read docs is needed. A code block is judged by a conservative test: any fence, or any line indented four spaces or a tab, counts as one. It does not clear a field of a derived type, or an item of a utoipa file. Its gain on rbp is not measured |
+
+**Option 1, because its argument is the partition itself.** Option 2s can be argued without a
+list, so it is not ruled out. It is a new rule with its own code, a doc-text test and an
+attribute walk, for a gain no one has measured. Open question 22 holds it, with the measurement
+that would bring it in.
+
+**A changed line can move later lines.** A comment line added or removed shifts every later line
+of its file. A mutant's position maps through the diff, so selection is not affected. A reader of a
+line number is: `line!()`, `column!()`, `Location::caller()`, and a doctest's name, which holds its
+line. Part 2, What the rule does not see, holds the first three. Open question 23 holds the
+doctest name.
+
+**Token-identical hunks.** rbp's split notes found them common, such as a reflowed comment.
+
+| The hunk | How the rule reads it |
+|---|---|
+| a reflowed comment, plain | every line holds no token, so it marks nothing |
+| a reflowed doc comment | each line holds a token, so it takes its item's rule |
+| reflowed code, with the same tokens in the same order | each line holds a token, so it takes its place's rule. To read it as no change, the rule must also show that nothing reads a token's line or spacing: `line!()`, `stringify!` inside `assert!`, a proc macro's `Span::source_text`. That is a list of readers, so it is not built |
 
 ### How the parts fit
 
@@ -1183,7 +1417,7 @@ picks the map. The fork never runs `git` (Measured 12):
 | Needs | How the fork gets it |
 |---|---|
 | C's text | H's text with the diff reversed (Measured 4). A deleted file has no H text. Its whole base text is in the diff |
-| proof that the diff starts at C | the map records a hash of each line of every file the trees index. The diff's base side must equal them, file by file and line by line. A file the trees index at the base that the map does not name, or a line that differs, runs every mutant (`base_differs`) |
+| proof that the diff starts at C | the map records a hash of each line of every file the trees index. The diff's base side must equal them, file by file and line by line. A file the trees index at the base that the map does not name, a file the map names that the base tree does not index, or a line that differs, runs every mutant (`base_differs`) |
 | C's commit | not needed. The fork checks the text the map recorded, whatever commit it came from. The consumer names the commit beside the map |
 
 **This said three trees, and mapped C onto B with `similar`. That was wrong:** the mapping
@@ -1198,11 +1432,11 @@ the fork cannot read would measure nothing.
 | Part | rbp decisions | Interface | Fails |
 |---|---|---|---|
 | 1. Write the map | 1 | `mutants.out/coverage.json`, version 2 | only a full run writes a map. A run that collects no coverage, or is cut short, writes none. A failed write ends the run with an error |
-| 2. Read both sides of the diff, from the map's tree. Apply the body rule to a production body edit and the target rule to test-only code. Any other change in a Rust file takes the package rule. **This row also applied item rules and a `use` rule. The decision of 2026-12-04 deleted them** | 2, 3 | `--base-coverage <FILE>`, with `--in-diff`. The `test`, `package` and `target` reasons | the package rule, with its cause. Full for a build input, a file no crate root reaches, a base that is not the map's tree, or a map check |
+| 2. Read both sides of the diff, from the map's tree. Apply the target rule to test-only code. Any other change in a Rust file that holds a token takes the package rule. **This row also applied item rules and a `use` rule, which the decision of 2026-12-04 deleted, and the body rule, which the decision of 2026-12-07 deleted** | 2, 3 | `--base-coverage <FILE>`, with `--in-diff`. The `package` and `target` reasons | the package rule, with its cause. Full for a build input, a file no crate root reaches, a base that is not the map's tree, or a map check |
 | 3. Macros | 3 | none of their own | through Part 2 |
 | 4. Files no crate root reaches | 8 | the `unreached_file` input | full |
 | 5. Record why each mutant was selected | 5 | `selection_reason` on each mutant and `scope` in `schemata.json`. `selection_reason` in `--list --json` | none. A run with schemata writes the record of every selected mutant. A run without schemata writes no `schemata.json`, so only `--list --json` gives the reasons. **This said every selected mutant's record is written. That was wrong:** `main.rs` passes no scope record to the classic lab |
-| 6. Shrink the front half of a scoped run | 17 | `scope.front_half` in `schemata.json` | steps (a) and (c) fall back to today's step. Step (d) is not built if its probe fails. A narrowed or lazy baseline that fails refuses the run, as a red baseline does |
+| 6. Shrink the front half of a scoped run | 17 | `scope.front_half` in `schemata.json` | step (c) falls back to today's step. Step (d) is not built if its probe fails. A narrowed or lazy baseline that fails refuses the run, as a red baseline does |
 
 ### Part 1: the map
 
@@ -1220,8 +1454,8 @@ rbp decision 1 sets the content. This fork differs in four places, each for a me
 map's arguments, so a map from such a run would look full to a reader. A file or function filter
 (`--file`, `--exclude`, `--re`, `--exclude-re`) is kept in the arguments, so its map applies only to
 a run with the same filter. **This part said every run that collected coverage writes a map. That
-was wrong:** a scoped run collects coverage for its changed tests (Part 6, step (c)), and it would
-have written a map of that slice.
+was wrong:** a scoped run collects coverage for the tests the map does not list (Part 6, step (c)),
+and it would have written a map of that slice.
 
 **The reader reads two fields before the rest, and runs full when either differs.** It reads
 `version` and `cargo_mutants_version` from the JSON value first. If either differs from this
@@ -1234,7 +1468,7 @@ instead of running full.
 
 **The machine is compared on its OS and its architecture.** A map from another OS or architecture
 runs full (`machine_differs`). So a map built in CI on Linux scopes no run on Kane's Mac, and the
-measurement of plan Task 30 counts on the machine class that built each map (adversarial
+measurement of plan Task 37 counts on the machine class that built each map (adversarial
 MEDIUM 3). Plans differ by OS: a test under `#[cfg(target_os = "linux")]`
 executes nothing on macOS, and rbp has such code in at least ten files of `apps/backend-core/src`.
 The host name and the CPU count are not compared, so a map from another machine of the same
@@ -1257,9 +1491,13 @@ can hold `tests::it_works` (the plan review's `twin` probe crate). **This said t
 the one cargo printed when it ran the binary. That was wrong:** a verbose run prints no such line.
 The path comes from cargo's JSON artifact messages (Measured 20).
 
-**Each selection records whether its coverage is complete.** It is complete when it ran no doctest,
-no test lacked a profile (`NoProfile`), no mutant's file went unobserved (`FileNotObserved`), and
-coverage linked every confirm-path killer to the mutant it killed. Part 2 reads it.
+**Every killer is in its mutant's plan.** A fallback mutant's plan is the test that first failed
+for it, and a kill in the confirm path adds its killer to the plan (Interfaces). The target and
+package rules rest on that: a change can turn a caught mutant missed only by changing what one of
+its killers does, and each killer is found through the plans that hold it. **This part recorded
+whether each selection's coverage was complete, and said Part 2 reads it. Only the body rule read
+it, for a mark that reached no test. The decision of 2026-12-07 deletes the field with the body
+rule.**
 
 **The toolchain and the build inputs are compared too.** The map records `rustc -vV`'s
 `commit-hash`, run in the workspace root so that a `rust-toolchain.toml` selects the compiler the
@@ -1287,15 +1525,24 @@ The measurements stay, as the record of why those rules existed.
 **`rust-src` is not read.** Kane approved it as the consumer's to install on 2026-12-01, for the
 method-caller rule. That rule is deleted, so a consumer need not install the component.
 
-### Part 2: the diff reader, the body rule and the package rule
+### Part 2: the diff reader, the target rule and the package rule
 
 **The reader** keeps every file the diff names, Rust or not, with its base path, its base-side
 changed lines and its head-side inserted lines. A patch with no hunks marks its whole file. A `.rs`
-patch with no hunks runs full (`base_text`), because its base text is unknown. A renamed file's
-base lines are read at its base path in B, and its head lines at its path in H. A renamed `.rs`
-file takes the package rule for the packages of both paths (`renamed_file`). **The reader kept no
-base path. That was wrong:** a rename with edits resolved its base side at the head's path, where
-the base has no file.
+patch with no hunks runs full (`base_text`), because its base text is unknown, unless it renames
+the file: a pure rename's base text is its head text. A renamed file's base lines are read at its
+base path, and its head lines at its path in H. A renamed `.rs` file takes the package rule for the
+packages of both paths (`renamed_file`). **The reader kept no base path. That was wrong:** a rename
+with edits resolved its base side at the head's path, where the base has no file. **A pure rename
+then ran every mutant as `base_text`. That was wrong:** its base text is known, and the rename rule
+selects less (Open question 17, closed on 2026-12-07).
+
+**Every lookup at the base takes the base path.** A candidate is a mutant at H, at its head path.
+Its crate roots in the base tree and its mutant in the map are looked up at the base path that
+`FileChange::base_path` gives, and its line maps through the diff. **`reason` and `position`
+(`select.rs:392`, `:305-331` at `04ee752`) looked both up at the head path. That was wrong:** a
+mutant on an unchanged line of a renamed file found no root and no mutant at the map, and ran every
+mutant as `mutant_not_in_map` (the correctness review of `04ee752`).
 
 **The base text** is built by position, not by search. First, the head side of every file the
 diff names is checked against the tree, line by line at each hunk's stated head range. A mismatch
@@ -1311,9 +1558,10 @@ from the stated line, so a stale hunk in a test file could apply at another plac
 `include!("…")`. A `mod foo;` in a crate root or in a `mod.rs` resolves to `foo.rs` or
 `foo/mod.rs` in the declaring file's directory. In any other file, such as `src/api.rs`, it
 resolves to `src/api/foo.rs` or `src/api/foo/mod.rs`. An inline `mod x { mod y; }` adds `x/` to
-the directory. A `#[path]` is resolved as `rustc` resolves it. A file the trees index that `syn`
-cannot parse runs full (`parse`). `build_map` indexes the same files, and gives the functions of a
-file it cannot parse a `null` path. **The trees parsed only the members that hold a file the map
+the directory. A `#[path]` is resolved as `rustc` resolves it. A path that climbs above the tree
+root names no file. A file the trees index that `syn` cannot parse runs full (`parse`). `build_map`
+indexes the same files for their line hashes. A tree it cannot parse writes a map that names no
+file, so the base check runs every mutant on it. **The trees parsed only the members that hold a file the map
 names, and the members they depend on. That was wrong once the package rule existed:** a change in
 an unrelated member was then a file no root reaches, and ran full. Parsing every member places it
 in its own package, whose rule selects nothing outside it and its dependents.
@@ -1328,43 +1576,38 @@ tests run. They are checked before any other rule. **This list left out `.config
 That was wrong:** it sets retries, test groups and timeouts for every test.
 
 **The base is the map's tree.** Every file the trees index at the base must be a file the map
-names, with the map's hash on every line. Otherwise the run selects every mutant (`base_differs`,
-with the first file and line). It is checked after the diff's own full inputs (steps 1 and 2) and
-before any mark is read. **This paragraph counted a base file the map does not name as changed
-since the map on every line. That was wrong once the diff starts at C:** such a file is a diff
-that does not start at C.
+names, with the map's hash on every line. Every file the map names must be a file the base tree
+indexes. Otherwise the run selects every mutant (`base_differs`, with the first file and line, and
+line 0 for a file only one side holds). A file the diff deletes is indexed at the base from the
+diff's own text, so a deletion inside the diff passes. It is checked after the diff's own full
+inputs (steps 1 and 2) and before any mark is read. **This paragraph counted a base file the map
+does not name as changed since the map on every line. That was wrong once the diff starts at C:**
+such a file is a diff that does not start at C. **It then checked only the first direction. That
+was wrong:** a test file deleted between C and B, outside the diff, took the only killer of a
+mutant with it, and nothing fired (Measured 28, F2).
 
 **A file's crates.** A file belongs to each crate root that reaches it, at the base or at the head.
 A line is **test-only** when an item that holds it is under `cfg(test)` or `cfg(all(…, test, …))`,
-is a `#[test]` function, or is declared by a `mod` under such a `cfg`. A line is test-only too when
-every crate root that reaches its file is a test, a bench or an example. The roots' kinds decide,
+or is a `#[test]` function. A whole file is test-only when every way a crate root reaches it passes
+through a `#[cfg(test)]` module or starts at a test, bench or example root. The roots' kinds decide,
 not a `tests` directory in the path: a library can reach `src/tests/x.rs` through a `mod` with no
 `cfg`. An item here is any item `syn` parses, nested items included: a module, a function, an impl
 and the items inside it, a type, a `use`. A crate's **test target** is its package directory and the
 source path of its crate root, as a map test records them (Part 1). A test-only line belongs to the
 test targets of every crate root that reaches its file, other than a build script's.
 `cfg(any(test, …))` is not test-only: a feature can compile it into another package's build.
-**`is_cfg_test` (`tree.rs:1500` at `d013e25`) matched `test` and `all(…, test, …)` only.** That is
-right for this partition. It was wrong for the concurrency verdict, which reads such code as
-production (adversarial MEDIUM 2, Part 6).
+**This paragraph said a file is test-only when a `mod` under such a `cfg` declares it, or when
+every root that reaches it is a test, a bench or an example. That was wrong:** a file a test
+reaches through `#[cfg(test)] mod` and a library reaches through a plain `mod` is compiled into
+production code. Plan Task 24 built the rule above.
 
 **A `cfg(test)` field, statement, expression or match arm is production code.** None of them is an
-item. That costs narrowing, not soundness. Inside a body such a line is a body edit, and the body
-rule's argument holds for any body edit. Outside a body it takes the package rule, which selects all
-that the target rule would.
-
-**A function is found from the line, in the tree of the line's side.** A deleted base line is in the
-base function whose body holds it. An inserted head line is in the head function whose body holds
-it, and that function maps to the base through the diff. The line that holds its body's opening
-brace is a context line of the diff, and its base counterpart opens the body of the base function
-the line belongs to. If the brace line is itself changed, it is a line outside the body and takes
-the package rule, so no mapping is needed. If the base function's path is not the head function's,
-the line takes the package rule (`unknown_function`). **This part found an item by its identity:
-its kind, its path, and for some items its text. The decision of 2026-12-04 deleted it:** only the
-item rules read it.
+item. That costs narrowing, not soundness: it takes the package rule, which selects all that the
+target rule would.
 
 **Each changed line is classified in the tree of its own side.** A deleted base line is read at the
-base. An inserted head line is read at H. The first step that matches decides:
+base. An inserted head line is read at H. A line's **place** is one of three: no token, test-only,
+or production. The first step that matches decides:
 
 | Step | The line | Result |
 |---|---|---|
@@ -1372,22 +1615,29 @@ base. An inserted head line is read at H. The first step that matches decides:
 | 2 | is in a file no crate root reaches on its side | full, `unreached_file` (Part 4) |
 | 3 | holds no token: blank, or only a `//` or `/* */` comment that is not a doc comment | nothing |
 | 4 | is test-only | the target rule, `test_only` |
-| 5 | is inside a body, in an item nested in the body or in an invocation of a macro that a `macro_rules!` of either tree defines | the package rule, `item_in_body` |
-| 6 | is inside the body of a `const fn`, of a function in a build script's target, or of a function in a package whose code runs at build time: a proc-macro, or a package that a build script or a proc-macro depends on | the package rule, `compile_time` |
-| 7 | is wholly inside a body | the body rule |
-| 8 | otherwise | the package rule, `outside_body` |
+| 5 | otherwise: production code, a doc comment included | the package rule, `production` |
 
-**Part 2 also held a list of the channels past an item, a test of whether a macro reads an item, a
-name search, and the added, removed, changed-item, doc and `use` rules, until 2026-12-04. They were
-wrong:** each held only while the channel list was complete, and five reviews found it was not
-(Approach, Decision, 2026-12-04). The table had twelve steps then.
+**This table had eight steps until 2026-12-07.** Steps 5 to 7 sent a line in a nested item or a
+tree macro's invocation to the package rule (`item_in_body`), a line of code run at build time to
+the package rule (`compile_time`), and a line wholly inside a body to the body rule. Step 8 named
+the rest `outside_body`. The decision of 2026-12-07 deleted the body rule, and the three steps that
+guarded it with it. **Part 2 also held a list of the channels past an item, a test of whether a
+macro reads an item, a name search, and the added, removed, changed-item, doc and `use` rules,
+until 2026-12-04. They were wrong:** each held only while the channel list was complete, and five
+reviews found it was not (Approach, Decision, 2026-12-04). The table had twelve steps then.
 
-**Every item nested in a body takes step 5**, whatever its kind: a `use`, a `const`, a struct, a
-function, an impl. **This paragraph listed the nested items that reach past the block, and gave the
-rest to the body rule. That was wrong:** the list was an enumeration of channels. Its detector of
-linker attributes missed the edition-2024 `#[unsafe(no_mangle)]` (finding H5), and an attribute
-macro can turn any item into an impl. A nested item in production code is rare. A test double
-nested in a test's body is test-only, so step 4 takes it first.
+**A line can change place without changing.** Removing a `#[cfg(test)]` makes the lines of its
+item production code. Moving a test module's closing brace below an `impl` makes the `impl`
+test-only. Deleting the `/*` and `*/` around code makes the code production. In each case the lines
+whose place changed are lines the diff does not change. So every line the diff leaves unchanged, in
+a file either tree indexes, is placed at both sides: at its base line in the base tree and at its
+head line in the head tree, through `FileChange::base_path` for a renamed file. A line whose place
+differs is read as a changed line on both sides, with the cause `place_changed`. Its production
+side takes the package rule, and its test-only side the target rule. A side with no token, or in a
+file no crate root reaches, marks nothing. **This part read only changed lines until 2026-12-07.
+That was wrong:** removing `#[cfg(test)]` before an inherent `len` made it shadow a trait method in
+production, and the change selected nothing (Measured 28, F5). The comparison names no attribute
+and no delimiter, so it needs no list.
 
 **The target rule.** A test-only change in test target T selects:
 
@@ -1397,45 +1647,56 @@ nested in a test's body is test-only, so step 4 takes it first.
 3. when T is a library's or a binary's own unit-test target, every `none`-plan mutant of that
    crate. An impl in test code can make a mutant compile in that binary.
 
-Each is selected as `target`, with T and the cause `test_only`. T's own crate holds no other
-mutant, and no dependent package compiles T's test-only code, so nothing else can change. A test
-added, removed, ignored or edited takes this rule alike.
+Each is selected as `target`, with T and its cause, `test_only` or `place_changed`. T's own crate
+holds no other mutant, and no dependent package compiles T's test-only code, so nothing else can
+change. A test added, removed, ignored or edited takes this rule alike.
 
-**A body** is the lines strictly between a function's opening and closing braces. A line that holds
-a brace and any part of the signature is not wholly inside it. rustfmt writes every function body
-on lines of its own (Measured 24), so on formatted code this loses nothing. A nested function is an
-item nested in its outer function's body, so each of its lines takes step 5. **This paragraph gave
-a line of a nested function's body to the nested function's own body rule. The decision of
-2026-12-04 withdrew that:** a nested function can carry a linker attribute, and telling which ones
-do needs a list.
+**This part held a body rule until 2026-12-07,** with the lines that make a body, the lookup of a
+function's tests in the map by its path, and the `test`, `unplanned` and `unreached` reasons. **It
+was wrong:** a mutant elsewhere can send a test into the edited function, and the map never saw
+that run (Approach, Decision, 2026-12-07).
 
-**The body rule.** The function's tests at C are marked: the map's records of it by path. **This
-rule also found records by extents that overlap the function's base lines. Open question 18 removed
-that lookup:** no map `build_map` writes reaches it. Each marked test selects every
-mutant whose plan holds it (`test`). A `none`-plan mutant inside the function is selected
-(`unreached`). An `all`-plan mutant of a selection the mark found is selected (`unplanned`). A body
-mark carries the function's own base lines, so two functions with one path in one file never share
-a lookup (probe `s2`). A function the map holds no record of takes the package rule instead
-(`unknown_function`).
-
-**Why the rules are sound.** A test's run at H is the same as at C up to the first operation whose
-meaning the change altered. That operation lies in the function a body edit changed (the body
-rule), in test-only code that only its own target compiles (the target rule), or in the package or
-a package that depends on it (the package rule). Coverage at C recorded every test that reached
-such a function before that operation, unless the selection is incomplete (`unobserved_change`,
-below). The exceptions are the steps above. A token-free line changes nothing (step 3). An item
-nested in a body, or a tree macro's invocation, can emit an item past the function (step 5). Code
-that runs when a crate builds is not run by a test that coverage sees (step 6).
+**Why the rules are sound.** A caught mutant at C turns missed at H only if each of its killers
+passes with it at H. So the change altered the run of a killer: its code, or code it ran. A killer
+is in the mutant's plan (Part 1). A test-only line compiles only into its own target's test
+binary, so the killer is a test of that target, and the target rule selects every plan that holds
+one. A production line compiles into its package and the packages that depend on it, and nothing
+else, so the killer is a test of one of them, and the package rule selects every plan that holds
+one. A mutant whose own code changed is in its package, which clause 1 selects. A mutant that did
+not compile at C and compiles at H is in a marked package, or is a `none`-plan mutant of a marked
+unit-test target. A token-free line changes nothing the compiler reads (step 3), and a line whose
+place changes is read as changed. A file no root reaches, a build input, or a base that is not C
+runs every mutant. A missed mutant that a change makes caught keeps its miss from C. That fails
+closed.
 
 **The package rule.** A change in package P selects:
 
 1. every mutant in P and in every workspace package that depends on P, directly or not, dev and
-   build dependencies included;
+   build dependencies included, through packages outside the workspace too;
 2. every mutant whose plan at C holds a test of P or of such a package, or a test whose package the
    map does not name;
 3. every `all`-plan mutant of a selection that holds such a test.
 
-Each is selected as `package`, with P and the cause of the first change that marked P.
+Each is selected as `package`. The reason names the first marked package, in directory order, that
+the mutant's package is or depends on, or whose test its plan holds. Its cause is the first line
+that marked that package: in the diff's order of files, the base lines before the head lines, a
+rename or an include after the file's lines, and the lines that changed place last. **This said
+"the cause of the first change that marked P". That was wrong:** it named no order, and the reason
+names one package of several (the correctness review of `04ee752`).
+
+**A package's dependents come from the resolved dependency graph.** They are the workspace members
+that reach P by any chain of dependencies in `cargo metadata`'s `resolve`, through packages outside
+the workspace as well. `--no-deps` metadata holds no such package (Measured 29). The graph is read
+once, lazily, by `cargo metadata --format-version 1 --locked`, without `--no-deps`. `--locked`
+keeps the tree's `Cargo.lock` unwritten. A tree with no `Cargo.lock`, or one out of date with its
+manifests, gives no graph: `cargo metadata --locked` exits 101 there (Measured 29). A scoped run
+then runs every mutant (`dependency_graph`). `compile_time_packages`, which decides which packages
+the schema leaves out, walks the same graph, and without it walks the workspace's own manifests
+as before (Open question 24). No tree under `testdata/` holds a `Cargo.lock`, so a refusal there
+would stop every schemata run of the suite. **Both walked only the workspace's own
+manifests until 2026-12-07. That was wrong:** a member that depends on an excluded path crate,
+which depends on another member, was not that member's dependent, and a change to the second
+selected none of the first's mutants (Measured 28, F3).
 
 **Clauses 2 and 3 are wider than Kane's statement of 2026-12-03, which named clause 1 only.**
 Clause 1 alone fails open: a change in P can weaken a test of P, and that test can be the only
@@ -1451,21 +1712,19 @@ data. A change to it also takes the including package's package rule (`included_
 does not depend on `yunyun` (adversarial MEDIUM 1, read at `8f7deccb`). The trees record each such
 literal, resolved against the file that holds it.
 
-**Map checks, kept from the first design:**
-
-- **A body mark that reaches no test runs full in an incomplete selection (`unobserved_change`).**
-  A doctest, or a child process that wrote no profile, may have executed it. In an incomplete
-  selection, a mark that does reach tests also marks the selection's tests that left no profile,
-  and its doctests.
-- **A mutant whose position and description match no mutant of the map runs full
-  (`mutant_not_in_map`).** A mutant the package or target rule selects is selected before this
-  check, so its position is never looked up.
+**The map check, kept from the first design: a mutant whose position and description match no
+mutant of the map runs full (`mutant_not_in_map`).** A mutant on a changed line, or in a marked
+package or one of its dependents, is selected before this check, so its position is never looked
+up. Every other candidate's position is looked up, because clauses 2 and 3 and the target rule read
+its plan. **This said a mutant the package or target rule selects is never looked up. That was
+wrong for the target rule and for clauses 2 and 3:** they select by the plan, which the position
+finds. **`unobserved_change` was the other check. The decision of 2026-12-07 deleted it:** only a
+body mark read it.
 
 **`lagged_span` and `test_not_in_tree` are deleted.** Each bridged the map's tree C and the
 branch's base B. The diff now starts at C (`base_differs`), so neither checks anything.
 
-**A reason's precedence** is `in_diff`, then `package`, then `target`, then the reasons a plan
-gives.
+**A reason's precedence** is `in_diff`, then `package`, then `target`.
 
 **This part was wrong until 2026-12-03.** It resolved each kind of change by a rule of its own: a
 named item to the functions that name it, a `use` or `mod` to the modules it reaches, a derived
@@ -1486,16 +1745,22 @@ Each row is a residual of the rules' claims, not a kind they fail to list. rbp h
 
 | Residual | Why the rule allows it | Closed in a consumer by | What brings it back |
 |---|---|---|---|
-| A macro the tree does not define, invoked in a body or as an attribute on a function, whose expansion emits an item that reaches past the function: a trait impl for a type outside the block, an exported macro, or a linker-registered item | the fork cannot see a dependency's expansion. `assert_eq!`, `vec!`, `format!`, `json!` and the `tracing` macros expand to expressions, and `#[tokio::test]` to one test function, which is how every such use in rbp reads | rustc's warn-by-default `non_local_definitions` lint refuses an `impl` of an outer type and a `#[macro_export]` inside a body. A consumer that denies warnings, as rbp's `just check` does under `-D warnings`, cannot land the first two shapes. Linker registration (`inventory`, `linkme`, `ctor`) is closed by a `cargo deny` ban. rbp uses none of the three today | a survivor that shape caused, or a consumer that uses such a macro |
-| A test that reads a `.rs` file at run time through a path it builds | the trees place a `.rs` file by the crates that compile it. rbp has two such tests: `apps/yunyun/tests/wire_is_current.rs` and the layering check in `apps/backend-core/src/lib.rs`. The layering check runs no mutant's code. The drift gate compares the file with what the code generator renders, and its baseline at H must pass, so a mutant that changes the rendered text still fails it | a test that reads source with a literal `include_str!` path, which the trees already resolve. Converting rbp's two tests closes the row for rbp | a consumer test that kills a mutant by a source file's text |
-| A body edit that moves a later line, read by `line!()`, `column!()`, `Location::caller()` or a panic message | a position is not behaviour the tests are meant to pin | a test that pins a source position pins an incidental value, which rbp's Testing Methodology forbids. rbp has no `line!()`, `column!()` or `Location::caller` in `apps` or `packages` today | a test that asserts a source position |
-| A body edit that changes the hidden type of an `impl Trait` or `async` return, read by code that does not run the function: `size_of::<R>()` through a generic helper, or an auto trait such as `Send` | the body rule holds that a body changes only what its function does when it runs. Such a reader sees the type when the crate builds | an auto-trait change, such as a future that becomes non-`Send`, breaks the caller's compile, so the mutant is unviable rather than a false pass. The `size_of` shape needs a generic helper that names the opaque type. No consumer shape is known. Accepted | a consumer test of that shape |
+| A test that reads a `.rs` file at run time through a path it builds | the trees place a `.rs` file by the crates that compile it. A token-free change to it marks nothing at all. rbp has two such tests: `apps/yunyun/tests/wire_is_current.rs` and the layering check in `apps/backend-core/src/lib.rs`. The layering check runs no mutant's code. The drift gate compares the file with what the code generator renders, and its baseline at H must pass, so a mutant that changes the rendered text still fails it | a test that reads source with a literal `include_str!` path, which the trees already resolve, whatever the change holds. Converting rbp's two tests closes the row for rbp | a consumer test that kills a mutant by a source file's text |
+| A token-free line, added or removed, that moves a later line read by `line!()`, `column!()`, `Location::caller()` or a panic message | a position is not behaviour the tests are meant to pin. A line that holds a token takes its package's rule, which re-runs every reader in the package and its dependents | a test that pins a source position pins an incidental value, which rbp's Testing Methodology forbids. rbp has no `line!()`, `column!()` or `Location::caller` in `apps` or `packages` today | a test that asserts a source position |
 | A test that runs another package's code through a process it starts by path, with no dependency edge to that package | the package rule follows Cargo's dependency graph | each spawning test stays in the package that builds the binary, where `CARGO_BIN_EXE_*` is available, or in a package that declares the dependency. rbp's spawns are all `CARGO_BIN_EXE_*` from its own package | a consumer test of that shape |
-| A body edit of production code that makes the tests interfere when run at once | the map's concurrency verdict is reused for such an edit (Part 6, step (a)) | hermetic tests: no fixed paths, ports or process environment shared between tests. rbp has no `env::set_var` in `apps` or `packages`. Its temp-directory sweeps reap on age | a false kill traced to interference. Open question 11 |
+| A test that shares state with a test of another binary through the file system, a port or a process it starts | the target rule re-runs only its own target's plans. Test binaries run one after another, so such state outlives a binary only when a test leaves it behind | hermetic tests: no fixed paths, ports or process environment shared between tests. rbp has no `env::set_var` in `apps` or `packages`. Its temp-directory sweeps reap on age | a false kill or a masked kill traced to shared state. Open question 11 |
 
 The consumer-side gates in the column above are rbp's to add, in rbp's split and code-quality
 design item. They become `maintainable-rust` guidance only after rbp measures the speedup (Open
 question 13).
+
+**This table held three rows the decision of 2026-12-07 removes.** A macro the tree does not
+define, whose expansion in a body emits an item past the function, and a body edit that changes
+the hidden type of an `impl Trait` or `async` return, were residuals of the body rule. Each now
+takes the package rule, and Cargo compiles the expansion and the type into nothing outside the
+package and its dependents. A body edit that makes the tests interfere when run at once was a
+residual of the verdict's reuse, which is deleted. The fourth row above replaces it: interference
+between tests of one binary is re-measured by the concurrent baseline every scoped run now runs.
 
 **This table held a row for a test added that masks a kill through shared run-time state, and a
 row for a name that `paste!` or `concat_idents!` builds. The decision of 2026-12-04 removes both:**
@@ -1504,11 +1769,12 @@ a name now.
 
 ### Part 3: macros
 
-**No rule of its own.** A `macro_rules!` definition, or a macro invocation outside a body, is outside
-every function body, so the package rule takes it (Part 2, step 8). An invocation inside a body is
-a body edit when no tree defines the macro, and `item_in_body` when one does (step 5). A body edit
-inside a function a macro generates is not a body edit the map knows: the trees index no such
-function, so its line is outside every body they hold.
+**No rule of its own.** A `macro_rules!` definition or a macro invocation in production code takes
+the package rule (Part 2, step 5). One in test-only code takes the target rule (step 4). Whether a
+tree defines the macro, and by which name, no longer matters. **This part sent an invocation inside
+a body to the body rule when no tree defined the macro, and to `item_in_body` when one did. The
+decision of 2026-12-07 deleted both with the body rule.** Step 5 knew a tree macro only by its
+definition's name, so `use make as mk;` hid one from it (Measured 28, F4).
 
 **This part resolved an item-position invocation to the definition's extent, by probe (b), and an
 expression-position invocation to the functions that name it. Both rules are deleted:** they missed
@@ -1546,9 +1812,9 @@ plans need it. `--base-coverage` with `--test-selection=all` is refused.
 
 | Step | What the scoped run does | Falls back to today when |
 |---|---|---|
-| (a) | takes `concurrent_baseline_passed`, `test_jobs` and the env-cleared list from the map. It skips the concurrent baseline and the jobs probe. `test_jobs` is at most the map's, because the verdict holds only at the concurrency it was measured at. An env-cleared executable that appears during the mutants and that the map does not hold sends every missed mutant to the classic path before it is reported. The map lists env-cleared paths relative to the scratch target directory, so they compare across runs (Measured 9) | the map's verdict is `null`, any changed line is test support, whether a rule marked it or not, or any mark is not a body edit of production code: a package-rule or target-rule change, or a full selection. A test added takes the target rule, and it is the case M1 named: a new test can interfere with its copies. **This step also named marks from an item rule or the `use` rule. The decision of 2026-12-04 deleted those rules.** Test support is test-only code (Part 2), and code under a `cfg` whose predicate names `test` other than inside `not(…)`, such as `cfg(any(test, feature = "testing"))`. **This step read only `cfg(test)`, `cfg(all(…, test, …))` and `tests` directories as test code. That was wrong:** a body edit of rbp's `jast_format::testing::sweep_stale`, a shared helper under `cfg(any(test, feature = "testing"))`, reused the verdict (adversarial MEDIUM 2). **This step took the map's verdict for every change. That was wrong:** a new test that interferes with its copies could fail only when they run at once, and that failure counted as a kill. **It then re-measured only when a change marked a test's own lines or added a test. That was wrong too:** a `const` in a test module, or a shared helper, changes what the tests share without touching a test's lines (adversarial M1). A production body edit that makes the tests interfere is a residual (Part 2, What the rule does not see) |
+| (a) | takes the env-cleared list from the map. It runs the concurrent baseline or the jobs probe, as an unscoped run does. An env-cleared executable that appears during the mutants and that the map does not hold sends every missed mutant to the classic path before it is reported. The map lists env-cleared paths relative to the scratch target directory, so they compare across runs (Measured 9). **This step also took `concurrent_baseline_passed` and `test_jobs` from the map, and skipped the concurrent baseline and the jobs probe, when every mark was a body edit of production code that is not test support. The decision of 2026-12-07 deleted that reuse with the body rule:** with no body mark, only a diff that marks nothing could reuse the verdict, and such a diff selects only a few `in_diff` mutants (Approach, Decision, 2026-12-07). The test-support reading of `cfg(any(test, …))`, which adversarial MEDIUM 2 added for the reuse, is deleted with it | never |
 | (b) | baselines the selected mutants' plan tests, captured and replayed as today. A kill by a test outside that set counts only after the command it failed in passes unmutated: the same replayed command, with the same test filters. That run happens on the command's first such kill and is kept for the run. A test name that two programs of one target passed proves nothing, because a kill names a test by its target and name only. **The passed set was keyed by target and name alone. That was wrong:** a library's unit test proved a binary's unit test of the same name. A fallback mutant on the classic path does the same: after the lab removes the mutant, it runs the same `cargo test` argv once in that build directory. The timeout reads the larger of this baseline's seconds and the map's | never. With no plan test, the baseline captures the test commands and runs no test. The lazy baseline proves every killer |
-| (c) | collects coverage for the tests a body mark reaches only. A package-rule or target-rule change marks no test here: its mutants run their plans at C, and the confirm path runs the whole suite when a plan passes, so a narrow collection costs time and never a kill. A mutant's plan is its plan at C plus those tests that execute it now. A mutant with no plan at C and no collected test runs the full suite. **This step also collected changed and new tests. That was withdrawn on 2026-12-04:** every test-only change takes the target rule, which marks no test | collection fails. Then every selected mutant runs the full suite, as `NoCoverage` does today |
+| (c) | collects coverage for every test the map does not list, and for no other. No rule marks a test for collection. A package-rule or target-rule mutant runs its plan at C, and the confirm path runs the whole suite when a plan passes. A mutant's plan is its plan at C plus those tests that execute it now. A mutant with no plan at C, such as one on a changed line or in a new function, takes its plan from this collection alone, because the narrowed baseline (step (b)) runs only plan tests the map lists. Without the new tests, a new function's mutants would get no plan that names the test that covers them. A mutant with no plan at C and no collected test runs the full suite. **This step said it collects only the tests a body mark reaches, and that a narrow collection costs time and never a kill. That was wrong:** the code collects every test the map does not list, and a new function's plan reads them (Open question 19, answered 2026-12-07). **It also collected changed tests until 2026-12-04, and the tests a body mark reached until 2026-12-07.** Neither rule exists now | collection fails. Then every selected mutant runs the full suite, as `NoCoverage` does today |
 | (d) | seeds the scratch build from a dependency build kept across runs | its probe (plan Task 19) shows less gain than its stale-cache risk. Then the step is not built |
 
 **Step (b) proved a killer alone. That was wrong:** a test can pass alone and fail in the command
@@ -1571,7 +1837,7 @@ coverage (Part 1):
 
 | Field | Holds |
 |---|---|
-| `version` | `2`. A change to any field bumps it. Version 2 added `toolchain` and `build_inputs` |
+| `version` | `2`. A change to any field bumps it. Version 2 added `toolchain` and `build_inputs`, and dropped `selections[].functions`, `selections[].complete`, `test_jobs` and `concurrent_baseline_passed`. No map of version 1 was released, so the two changes share one bump |
 | `cargo_mutants_version`, `cargo_mutants_commit` | the version string, and the commit or `null` |
 | `arguments` | the arguments that shape the population and the tests, one form each, from clap's matches, package selection excluded |
 | `packages` | the names of the packages the run resolved, sorted |
@@ -1579,22 +1845,19 @@ coverage (Part 1):
 | `machine` | `os`, `arch`, `logical_cpus` |
 | `toolchain` | `rustc_commit` (`rustc -vV`'s `commit-hash`, or `null`), `rustflags` (the first set of `CARGO_ENCODED_RUSTFLAGS`, `RUSTFLAGS` and `CARGO_BUILD_RUSTFLAGS`, or `null`), `target` (`CARGO_BUILD_TARGET`, or `rustc`'s `host`), `env` (each `CARGO_PROFILE_*`, each `CARGO_TARGET_*_RUSTFLAGS`, `RUSTC`, `RUSTC_WRAPPER` and `RUSTC_WORKSPACE_WRAPPER` the fork was started with, by name) |
 | `build_inputs` | FNV-1a 64 of the build inputs Part 1 lists, as 16 hex digits |
-| `baseline_test_seconds`, `test_timeout_seconds`, `test_jobs`, `concurrent_baseline_passed` | from the run |
+| `baseline_test_seconds`, `test_timeout_seconds` | from the run |
 | `env_cleared_executables` | paths relative to the scratch target directory |
 | `outcomes` | counts of caught, missed, timeout, unviable and success |
 | `files` | for each file the tree indexes, `lines`: one 16-digit hex FNV-1a 64 per line, without its line ending |
-| `selections[]` | `key` (the `cargo test` argv), `complete`, `tests[]` (`package_dir`, `target`, `source`, `name`, `seconds`, `result`), `functions[]` (`name`, `extents[]` of `file` and `span`, `path` or `null`, `tests[]` as indexes) |
+| `selections[]` | `key` (the `cargo test` argv), `tests[]` (`package_dir`, `target`, `source`, `name`, `seconds`, `result`) |
 | `mutants[]` | `file`, `span`, `description`, `selection` index, `plan`: `{"tests": [..]}`, `"all"` or `"none"` |
 
 A fallback mutant's plan is the test that first failed for it. A kill in the confirm path adds its
-killer to the plan. Each plan test also joins the `tests` of every function whose extent overlaps
-the mutant, because the test may have run the code where coverage could not see it. **The map
-listed only the tests coverage saw. That was wrong:** a killer that ran the code in a child
-process whose environment it cleared was missing from the function, so a change elsewhere in that
-function selected none of its mutants. A function's `path` is `<file>: <path in file>`, such as
-`src/shapes.rs: <Square as Shape>::sides`, or `null` for a function with no `syn` item. Functions
-with one path and one set of extents are one record, whatever their mangled names. A `none` plan
-is a mutant proven unviable, or one whose code no test executed.
+killer to the plan. A `none` plan is a mutant proven unviable, or one whose code no test executed.
+**This table also held `selections[].functions`, each function's extents, path and tests,
+`selections[].complete`, `test_jobs` and `concurrent_baseline_passed`. Only the body rule and the
+verdict's reuse read them, so the decision of 2026-12-07 drops them with both.** A killer's link to its function, which a killer in a child process needed, goes with
+them: the killer stays in its mutant's plan.
 
 **Selection reasons.** `schemata.json` → `mutant_tests[].selection_reason` for an embedded mutant,
 `fallback_mutants[].selection_reason` for a fallback mutant, and `selection_reason` in
@@ -1603,17 +1866,19 @@ is a mutant proven unviable, or one whose code no test executed.
 | `kind` | Other fields | Meaning |
 |---|---|---|
 | `in_diff` | | the mutant is on a line the diff changed |
-| `package` | `package`, `cause` | the diff changed production code of `package` in a way the body rule does not hold. The mutant is in that package or one that depends on it, or a test of those packages executed it at C. `package` is the directory from the tree root, `.` for the root. `cause` is `{"kind", "file", "line"}`, with `kind` one of `outside_body`, `item_in_body`, `compile_time`, `included_file` and `unknown_function` (which adds `item`), or `{"kind": "renamed_file", "file", "base_path"}` |
-| `target` | `package`, `source`, `cause` | the diff changed test-only code of the test target at `package` and `source`. A test of that target executed the mutant at C, or the mutant is a `none`-plan mutant of that crate. `cause` is `{"kind": "test_only", "file", "line"}` |
-| `test` | `test`, `item` | a test in the mutant's plan executed `item`, a production function whose body the diff changed |
-| `unplanned` | `item` | the mutant's plan is `all`, and a mark on `item` reached its selection |
-| `unreached` | `item` | the mutant's plan is `none`, and the diff changed `item`, which holds it |
+| `package` | `package`, `cause` | the diff changed production code of `package`. The mutant is in that package or one that depends on it, or a test of those packages executed it at C. `package` is the directory from the tree root, `.` for the root. `cause` is `{"kind", "file", "line"}`, with `kind` one of `production`, `place_changed` and `included_file`, or `{"kind": "renamed_file", "file", "base_path"}` |
+| `target` | `package`, `source`, `cause` | the diff changed test-only code of the test target at `package` and `source`. A test of that target executed the mutant at C, or the mutant is a `none`-plan mutant of that crate. `cause` is `{"kind", "file", "line"}`, with `kind` one of `test_only` and `place_changed` |
 | `full` | `input` | the run selected every mutant, because of `input` |
+
+`line` is the line on the side the cause was read at: a base line for a deleted line, a head line
+otherwise. **This table held the `test`, `unplanned` and `unreached` reasons, and the causes
+`outside_body`, `item_in_body`, `compile_time` and `unknown_function`. The decision of 2026-12-07
+deletes them with the body rule.**
 
 **Full inputs**, each with the file, line or item it concerns: `version_differs`,
 `arguments_differ`, `config_differs`, `machine_differs`, `toolchain_differs`,
 `build_inputs_differ`, `base_text`, `parse`, `unreached_file`, `build_input`, `base_differs`,
-`unobserved_change` and `mutant_not_in_map`. **This list held `lagged_span` and
+`dependency_graph` and `mutant_not_in_map`. **It held `unobserved_change` until the decision of 2026-12-07.** **This list held `lagged_span` and
 `test_not_in_tree`, and the reasons held `changed_since_map`. The second decision of 2026-12-03
 deletes them:** the diff starts at the map's tree.
 
@@ -1623,8 +1888,9 @@ to a rule that enumerated a kind of change, and the package rule or `unreached_f
 that kind.
 
 **`schemata.json` → `scope`**: the map path, the mode (`scoped` or `full`), the full input if
-any, the count of selected mutants by reason kind, and `front_half`: which of steps (a) to (d)
-ran and their seconds. `method_callers` is gone with the caller rule.
+any, the count of selected mutants by reason kind, and `front_half`: which of steps (b) and (c)
+ran, with their tests and seconds. `method_callers` is gone with the caller rule.
+`front_half.concurrent_baseline` is gone with the reuse of the map's verdict.
 
 **The 3-question gate** for `--base-coverage`:
 
@@ -1644,6 +1910,9 @@ ran and their seconds. `method_callers` is gone with the caller rule.
    with a `package` reason or a full input. Adversarial HIGH 1 of `d013e25` is a regression test
    that selects its mutant from a diff that starts at the map, and runs full from any other base.
    A test-only change selects its own target's mutants and no other target's (plan Task 26).
+   Measured 28 records the soundness review's probes F1 to F5 of `04ee752`. Each probe that showed
+   a mutant missing is a regression test through `select` or `--list` that selects that mutant
+   (plan Tasks 28 and 30 to 33). F4's step is deleted, so it has none.
    **This criterion required `PROBED` and the `rust-src` scan to be read and tested. The decision
    withdrew both. It then required that a test added select nothing. The decision of 2026-12-04
    withdrew that.**
@@ -1651,22 +1920,23 @@ ran and their seconds. `method_callers` is gone with the caller rule.
    `cargo +1.88 check --all-targets` and `cargo nextest run --all-features` pass.
    `cargo mutants --in-diff` over the branch's diff, with the arguments of the fork's CI job, ends
    with no missed mutant, or each miss is answered in `impl.md`.
-4. `NEWS.md` and the book describe `--base-coverage`, `coverage.json`, Part 2's table, the body,
+4. `NEWS.md` and the book describe `--base-coverage`, `coverage.json`, Part 2's table, the
    target and package rules, the reasons and the full inputs. The book says that the diff starts
-   at the map's tree, that a production change outside a body runs its package and its dependents,
-   so package boundaries decide its cost, that a test-only change reaches only its own test target,
-   that a file no crate root reaches runs every mutant, and that a consumer leaves out of the diff
-   the paths no test reads. **This criterion said the book names a renamed function as a full run,
+   at the map's tree, that a production change runs its package and its dependents, so package
+   boundaries decide its cost, that a test-only change reaches only its own test target, that a
+   comment change selects nothing and a doc-comment change takes its item's rule, that a file no
+   crate root reaches runs every mutant, and that a consumer leaves out of the diff the paths no
+   test reads. **This criterion named the body rule until the decision of 2026-12-07.** **This criterion said the book names a renamed function as a full run,
    and fixtures that bundle many types as what widens a selection. Both described rules the
    decision of 2026-12-03 deletes. It then named item and `use` rules, which the decision of
    2026-12-04 deletes.**
 5. The fork's version is `27.1.0+omnith.4`, and `jast-platform` can pin the merge commit.
-6. Measured 27 holds what plan Task 30 measures with maps: the settled pathspec, the predicted-full
+6. Measured 27 holds what plan Task 37 measures with maps: the settled pathspec, the predicted-full
    control and its mode, and for each of rbp's last 20 merged code pull requests the size of its
-   test side's target-rule selection of `core` against the full population, with each selection's
-   `complete` flag and the machine class of each map. **This criterion named Measured 26 and plan
-   Task 28, and a scoped count per merge. Measured 25's restatement predicts every whole merge
-   full, so only the test side is left to measure.**
+   test side's target-rule selection of `core` against the full population, with the machine class
+   of each map. **This criterion named Measured 26 and plan Task 28, and a scoped count per merge.
+   Measured 25's restatement predicts every whole merge full, so only the test side is left to
+   measure. It also named each selection's `complete` flag, which the map no longer holds.**
 
 `jast-platform`'s own acceptance criteria, such as the #516 selection and the before and after
 gate times, run in its item against the pinned rev.
@@ -1681,7 +1951,7 @@ each a change outside a function body, so the package rule takes them.
 |---|---|---|
 | Folding struct-field and `impl Trait` fallback mutants into the schema | rbp's Out of scope and its Open question 6 | `jast-platform` measures its gain after this item |
 | A consumer's triggers, map transport and per-invocation decision | rbp decisions 6, 7, 9 and 10 are `jast-platform`'s | never in this fork |
-| The residuals of the body rule | Part 2, What the rule does not see | the row's own criterion there |
+| The residuals of the rule | Part 2, What the rule does not see | the row's own criterion there |
 | A cross-version map | the map records the version. Another version runs full | a consumer that cannot afford a full run after each fork bump |
 
 ## Open questions
@@ -1720,7 +1990,7 @@ each a change outside a function body, so the package rule takes them.
    the same target, but the map does not record its verdict. A tree whose map run fell back
    every mutant for this reason would then run its scoped mutants embedded, and report them
    missed. **Recommendation:** record `baseline_processes > 0` in the map, as
-   `markers_recorded`, and fall back in a scoped run when it is false. Plan Task 28 bumps the map
+   `markers_recorded`, and fall back in a scoped run when it is false. Plan Task 35 bumps the map
    to version 2, so the field can ride in that bump. Owner: Kane.
 
 8. **Which paths a consumer leaves out of the diff.** Part 4 runs every mutant on a file no crate
@@ -1730,18 +2000,23 @@ each a change outside a function body, so the package rule takes them.
    `.claude/`, and proves each by a search of its test sources. A path a test reads, such as
    `contracts/openapi.yaml`, stays in the diff and runs full. `infra/` and `scripts/` cannot be
    left out whole: rbp's tests read files under both by literal path (Measured 25, Three inputs).
-   Plan Task 30 settles the list for `scripts/` and for each `infra/` file before it builds a map.
+   Plan Task 37 settles the list for `scripts/` and for each `infra/` file before it builds a map.
    Owner: rbp's Phase B design, with Kane's approval.
 9. **The package rule's clauses 2 and 3. Answered by Kane on 2026-12-03:** keep both. His
    statement of that day named the package and its dependents. Part 2 adds the mutants a test of
    those packages executed, because rbp's `codegen` invocation fails open without them.
 10. **Maps for the measurement. Answered by Kane on 2026-12-03:** measure both on his machine and
    in CI. A map scopes only a run on its own OS and architecture (`machine_differs`), so plan Task
-   30 counts each map on the machine class that built it. The CI half needs Postgres and versitygw
+   37 counts each map on the machine class that built it. The CI half needs Postgres and versitygw
    as service containers, as rbp's `core` invocation runs with `pg-tests,s3-tests`
    (adversarial MEDIUM 3).
-11. **The body rule's residuals. Answered by Kane on 2026-12-03:** accept the four, with their
-   re-entry criteria.
+11. **The rule's residuals. Answered by Kane on 2026-12-03:** accept the four, with their
+   re-entry criteria. **The decision of 2026-12-07 changes the table.** It removes three rows: a
+   dependency's macro that emits an item past a body, a body edit that changes a hidden return
+   type, and a body edit that makes the tests interfere. It narrows the line-position row to
+   token-free lines. It adds one row Kane has not accepted: a test that shares state with a test of
+   another binary through the file system, a port or a process, which the target rule does not
+   re-run. **Recommendation:** accept it, with hermetic tests as the consumer's gate. Owner: Kane.
 12. **Narrowing or a split of `backend-core`. Answered by Kane on 2026-12-04:** build no
    production-side narrowing. The rule runs `core` full on all 20 of rbp's last 20 code merges, and
    the narrowing bought 2 or 3 of them at the cost of six HIGH holes (Approach, Decision,
@@ -1764,13 +2039,13 @@ each a change outside a function body, so the package rule takes them.
    a body, and would scope under a crate rule (Measured 25). **Recommendation:** decide it with
    rbp's split item (Open question 12), because both change the unit of the package rule. Not
    planned until then. Owner: Kane.
-15. **Plan Task 30's maps. Answered by Kane on 2026-12-04:** accepted. Task 30 builds one map
+15. **Plan Task 37's maps. Answered by Kane on 2026-12-04:** accepted. Task 37 builds one map
    per machine class, at the newest merge's base: one on Kane's Mac, and one on CI Linux. It reads
    each merge's test side from that map with a diff that touches the same test targets, and uses
    the newest merge's whole diff as the control. The CI map is built by a new dispatch-only
    workflow in `jast-platform`, with Postgres and versitygw as service containers. Kane approved
-   that workflow. It lands in its own reviewed pull request in `jast-platform`, which Task 30
-   Step 7 opens. His direction before the answer was: build maps only for the merges the rule
+   that workflow. It lands in its own reviewed pull request in `jast-platform`, which Task 37
+   Step 7 opens. The task was numbered 30 until 2026-12-07. His direction before the answer was: build maps only for the merges the rule
    predicts target-only or scoped on the test side, plus one predicted-full control. Under column
    T that is every merge, because every test side takes the target rule (Measured 25). A
    target-rule selection depends on the target and on the map, not on the merge. A map per merge
@@ -1780,14 +2055,18 @@ each a change outside a function body, so the package rule takes them.
    Every item nested in a body takes the package rule, whatever its kind (step 5), where the old
    step 6 sent only the kinds it listed. Neither lists a channel: the first reads tokens, and the
    second reads whether an item is there. Without the first, a comment edit outside a body runs
-   its package. Without the second, the body rule needs the list H5 broke.
+   its package. Without the second, the body rule needs the list H5 broke. **(b) is moot since the
+   decision of 2026-12-07:** the body rule and its step 5 are deleted. (a) stands, and the decision
+   on comment-only lines builds on it.
 17. **A rename with no edits runs every mutant.** Part 2's reader runs a `.rs` patch with no hunks
    full (`base_text`) before it reads a rename. So a pure rename never reaches the rename rule.
    Probed on Task 25's tree: `Changes::parse` of a `similarity index 100%` rename gives
    `whole_file: true` with no lines. That fails closed. Such a patch's base text is its head text,
    so the rename rule, the package rule for the packages of both paths, would hold it and select
    less. **Recommendation:** a narrowing for later. Read a pure rename's base text as its head
-   text, and send it to the rename rule. Not planned. Owner: the orchestrator.
+   text, and send it to the rename rule. Not planned. Owner: the orchestrator. **Closed by the
+   decision of 2026-12-07:** the correctness review's rename finding folds it. Part 2's reader
+   reads a pure rename's base text as its head text. Plan Task 33 builds it.
 18. **The body rule's lookup by extent.** Part 2 finds a body mark's records by path, else by
    extents that overlap its lines. `build_map` gives a record the path of the function that holds
    its first extent's first line. So a record whose extent overlaps a function's lines has that
@@ -1799,7 +2078,8 @@ each a change outside a function body, so the package rule takes them.
    function the map then finds by no path takes the package rule (`unknown_function`), which
    selects more, never less. Owner: the orchestrator. **Answered by the orchestrator,
    2026-12-04: delete the fallback.** Plan Task 27 deleted it. `map_functions` finds records by
-   path only.
+   path only. **Moot since the decision of 2026-12-07:** the body rule, `map_functions` and the
+   map's function records are deleted.
 19. **Step (c) still collects new tests.** Part 6 says step (c) collects only the tests a body
    mark reaches, and withdrew the collection of changed and new tests on 2026-12-04.
    `wanted_test` in `src/schemata/mod.rs` still collects every test the map does not hold. After
@@ -1821,7 +2101,50 @@ each a change outside a function body, so the package rule takes them.
    `wanted_test` returning `false` for a test the map does not list, the four `add` mutants of
    the test above run 1 selected test, not 2. The new `add_large_numbers` leaves their plans.
    Part 6 step (c)'s claim that a narrow collection "costs time and never a kill" holds only for
-   mutants whose plan at C is a list of tests. Owner: the orchestrator.
+   mutants whose plan at C is a list of tests. Owner: the orchestrator. **Answered by Kane and the
+   orchestrator, 2026-12-07: keep the code.** Part 6 step (c) now says it collects every test the
+   map does not list, and why. Plan Task 28 renames the test so its name no longer says "changed",
+   and makes it assert the property: a new function that only a new test covers gets a plan that
+   names that test, and its mutants are caught. The related gap is Open question 20.
+20. **An edited test that newly reaches an older function.** A test-only change takes the target
+   rule, which selects the mutants whose plans at C hold a test of the target. An edited test can
+   now execute an older function whose mutants' plans hold no test of that target. Such a mutant is
+   not selected. If it was caught at C, its killers are unchanged, so it stays caught. If it was
+   missed at C and the edited test now kills it, the run keeps the miss from C. That fails closed:
+   a stale miss, never a false pass. The shared-state exception is Part 2's new residual row. Read
+   from the rules, not run. **Recommendation:** accept the stale miss. A later item can collect
+   the coverage of a changed test in step (c) and add the mutants it now executes, at the cost of
+   running each changed test once more. Owner: Kane.
+21. **What the fork needs for sharding.** Kane chose sharding as the main efficiency fix on
+   2026-12-07. rbp designs it in its own item, `mutants-sharding`. Questions for the fork, not
+   designed here: whether shards can share one build of the tree, and whether `--shard` works with
+   schemata and with `--base-coverage`. Part 1 already makes a run with `--shard` write no map.
+   Owner: Kane, in rbp's `mutants-sharding`.
+22. **Option 2s for doc comments.** The decision on comment-only lines adopts option 1: a
+   doc-comment line takes its item's rule. Option 2s, a doc line that marks nothing when its item
+   and every item around it carry no attribute but doc comments, no macro invocation holds it, and
+   neither side's doc text holds a code block, needs no list. Measured 30 shows doc comments are in
+   72 of rbp's 84 comment-only file changes, but not how many of those 2s would clear. A doc line
+   on a field of a derived type, or on any item with an attribute, stays with its item's rule
+   under 2s. **Recommendation:** measure 2s's share on rbp's merges from
+   the diffs alone, as Measured 25 did, and build it only if it clears a material share of the 72.
+   Owner: Kane.
+23. **A doctest's name holds its line.** rustdoc names a doctest by its file and line, such as
+   `src/lib.rs - f (line 12)`. A token-free line added above it renames it, and selects nothing. A
+   mutant whose plan at C names that doctest, from a confirm-path kill, would then run a plan test
+   whose filter matches no test. Not probed: reading the code does not show what the narrowed
+   baseline does with a filter that matches nothing. **The probe:** a map of a tree whose only
+   killer of one mutant is a doctest, then a scoped run of a diff that adds a `//` line above the
+   doctest. Record the mutant's outcome. Owner: the orchestrator.
+24. **The resolved graph needs an up-to-date `Cargo.lock`.** Part 2 reads the graph by
+   `cargo metadata --locked`. A tree with no `Cargo.lock`, or one out of date with its manifests,
+   gives none. A scoped run of such a tree runs every mutant (`dependency_graph`), and
+   `compile_time_packages` falls back to the workspace's own manifests, so F3's compile-time half
+   stays open there. Without `--locked`, `cargo metadata` would write the user's `Cargo.lock`.
+   **The option:** read the graph in the scratch copy the run already builds in, where a written
+   lockfile harms nothing. It costs one more `cargo metadata` in the copy, and resolution there may
+   need the network. **Recommendation:** accept the fallback. rbp commits its lockfile, and `cargo
+   build` writes one in any tree it builds. Owner: Kane.
 
 ## Dependencies
 
