@@ -3,9 +3,12 @@
 A run that collects coverage now writes a coverage map, `mutants.out/coverage.json`. A later run
 given the map and a diff, `--in-diff <diff> --base-coverage <map>`, selects the mutants the diff
 can affect, records why it selected each, and runs every mutant when an input can't be resolved.
-A scoped run also takes the concurrent-baseline verdict from the map, baselines only its plan
-tests, and collects coverage only for the tests the diff reaches. Step (d), a dependency build
-kept across runs, is not built: its probe saved about 1.5% of the front half.
+A scoped run baselines only its plan tests, and collects coverage for the tests the map does not
+list. It runs the concurrent baseline or the jobs probe as an unscoped run does: Task 28 deleted
+the reuse of the map's verdict with the body rule. **This paragraph said a scoped run collects
+coverage only for the tests the diff reaches. That was wrong** (design, Open question 19). Step
+(d), a dependency build kept across runs, is not built: its probe saved about 1.5% of the front
+half.
 
 ## What shipped
 
@@ -804,3 +807,104 @@ At the tree of `5a09221`, on 2026-12-04.
 Disk fell below 12 GiB three times. `cargo clean` on this worktree ran before the first whole
 suite and before the first mutation run. The second and third mutation runs started at 9.4 GiB
 before a clean, which broke the dispatch's rule. The clean ran after them.
+
+## Task 28: delete the body rule
+
+On 2026-12-07, on `10654df`. Design, Approach, Decision, 2026-12-07: no body rule.
+
+| Change | Commit |
+|---|---|
+| Kane's answers of 2026-12-07 to Open questions 11, 20, 22 and 24, in the design | `a98db2c` |
+| Delete the body rule: every production change takes the package rule | `25ccf0c` |
+
+`git diff --stat 10654df -- src tests` reports 7 files changed, 347 insertions and 1,257
+deletions: 910 lines fewer. `git grep -n -e 'verdict_holds' -e 'marked_tests' -e
+'UnobservedChange' -e 'OutsideBody' -e 'macro_names' -- src` prints nothing.
+
+### What went
+
+`graft callers <symbol> --depth all` named no reader of a deleted function outside the deleted code
+and its tests. `git grep` checked the fields, which graft does not index.
+
+| Where | Deleted |
+|---|---|
+| `scope/tree.rs` | `Place`'s lifetime, and `Body`, `InBodyItem` and `OutsideBody`, which become `Production`. `Tree::macro_names` and its field, the walk's `macro_names`, and the indexer's `macro_names` and its insert in `visit_item_macro`. `Opaque`. `FnItem`'s `body`, `const_fn`, `support` and `opaque`. `Tree::functions_in`. `is_cfg_support`, the indexer's `support_depth`, `test_item_depth` and `in_support`, `Reach::support`, `Reached::support`, and the loop in `Tree::parse` that set `support`. `Indexer::function`'s `const_fn` and `body` parameters |
+| `scope/rules.rs` | `Mark::Body`, `verdict_holds`, `Rules::macros`, `Rules::changes`, `Rules::packages`, `Rules::body`, `Rules::base_function`, `Marks::bodies` and `Marks::body`. `resolve`'s `packages` parameter |
+| `scope/mod.rs` | `Reason::Test`, `Unplanned` and `Unreached`. `Cause::OutsideBody`, `ItemInBody`, `CompileTime` and `UnknownFunction`, which become `Cause::Production`. `Cause::kind`. `FullInput::UnobservedChange`. `Packages::compile_time`, `WorkspacePackages::compile_time`, its fill and the `compile_time_packages` import. `ScopeRecord::marked_tests` and `verdict_holds`. `FrontHalf::concurrent_baseline` and `Source` |
+| `scope/select.rs` | `DOCTESTS`. `Located::marked_tests`. `Reached`'s `tests`, `selections` and `bodies`. The `incomplete` scan and the `Mark::Body` arm of `reach`, which now returns `Reached`. `map_functions`. The plan-reason match at the end of `reason`. `test_name`. `select` is private |
+| `schemata/mod.rs` | `map_verdict`, the branch that took the map's verdict, and the two lines that set `front_half.concurrent_baseline`. `wanted_test`'s `marked_tests` parameter. The `from_map` field of the `schemata.jobs.chosen` event |
+
+`FnItem`, `Tree::function_at` and `Tree::functions` stay: `build_map` reads them until Task 29.
+`CrateRoot::name` and `CrateRoot::proc_macro` stay for Task 29, which deletes them.
+
+### Tests
+
+The filter `test(/scope::/) | test(/coverage_scope_/) | test(/schemata::test::a_scoped/)` named
+54 tests before Step 1 and 47 after Step 6, 7 fewer, as the plan predicts. The `--list` diff names
+the 8 deletions the plan lists, F1's test, and four renames.
+
+| Test | RED | GREEN |
+|---|---|---|
+| `scope::select::test::a_body_edit_selects_a_mutant_whose_tests_never_executed_the_edited_function`, F1 | at `10654df`'s code: `left: [None, Some("test p::tests::t1 src/lib.rs: g")]`, as predicted. `h`'s mutant is the one the soundness probe showed missed | passes |
+| `scope::rules::test::a_changed_line_marks_its_package_or_its_test_targets` | `left: {"body src/lib.rs: f"}`, the first row, as predicted | passes |
+| `scope::rules::test::a_rust_file_that_another_crate_includes_marks_that_crate_s_package` | `left: {"body src/generated.rs: g", "package checker included_file"}`, as predicted | passes |
+| `scope::tree::test::each_line_sits_in_one_place`, `an_item_of_any_kind_under_cfg_test_is_test_only` and `a_file_takes_test_code_and_roots_from_every_way_a_root_reaches_it` | does not compile: no variant `Place::Production` (2), and `place` takes 3 arguments (3), as predicted | pass |
+| `scope::select::test::a_mutant_the_map_does_not_hold_runs_every_mutant` | could not run at `10654df`: Step 3 had broken the test build. With `reason` reading `position(…).ok()` and returning `Ok(None)` on `None`, by a hand edit: `left: None`, `right: Some("mutant_not_in_map")` | passes, the edit reversed |
+| `scope::select::test::mutants_with_equal_descriptions_bind_to_their_own_plans_by_position` | as above. With `position` matching on the description alone: `left: [None, None]` | passes, the edit reversed |
+| `coverage_scope_list_runs_a_changed_package_its_dependents_and_what_their_tests_executed_in_coverage_scope_tree` | at `10654df`'s binary: `assert_ne!(kinds, [])` fails, as predicted | passes |
+| `coverage_scope_list_runs_a_proc_macro_s_package_and_its_dependents_in_schemata_compile_time_dependency_tree` | at `10654df`'s binary: the cause kind is `compile_time` | passes |
+| `coverage_scope_run_records_why_a_mutant_run_the_classic_way_was_selected_in_coverage_scope_tree` | at `10654df`'s binary: the reason kind is `test` | passes |
+| `coverage_scope_run_collects_coverage_for_the_tests_the_map_does_not_list_in_coverage_scope_tree` | passed at once at `10654df`'s binary, as the plan allows. With `wanted_test` returning `false`, by a hand edit: the collection count, `left: 0`, `right: 1` | passes, the edit reversed |
+| `coverage_scope_run_retests_missed_mutants_classically_when_an_env_cleared_executable_appears_in_schemata_env_cleared_tree` | passed at `10654df`'s binary. After Step 6 it failed at its last assertion until `-j1` (Departures). With `-j1` and without the loop that empties the plans, by a hand edit: the last assertion fails, as the plan predicts | passes |
+| `coverage_scope_run_proves_each_killer_s_command_once_in_coverage_scope_tree` | passed at `10654df`'s binary. After Step 6 its `lazy_baselines == 1` failed with 5 (Departures). With the lazy baseline's deduplication removed by a hand edit (`prove` and `needs_proof` stop reading `proven`), the new `all_unique` assertion fails | passes, the edit reversed |
+
+### Departures
+
+| The plan says | The code does | Why |
+|---|---|---|
+| `the_diff_starts_at_the_map_s_tree…`'s doc comment: its "third sentence" becomes the new one | the fourth sentence, "Read from the map's tree, `g`'s edit reaches `t1`.", is replaced | the new text starts "Read from the map's tree", and replaces the sentence that starts the same way. Replacing the third would have left the two contradicting each other |
+| `coverage_scope_run_proves_each_killer_s_command_once…` keeps `lazy_baselines == 1` | it asserts the property: each `scope.lazy_baseline.done` event names a distinct command, there is at least one, and `lazy_baselines` equals their count. Its comment says why several commands are proven | the plan's 1 was read from the code, not run. The package rule now selects all 25 other mutants of `app` and `util`. Five distinct commands are proven, each once: the whole unit-test binary for `add`'s kills, `zz_limit`'s plan test, and three plan tests of `app`. A probe of `debug.log` showed them |
+| `coverage_scope_run_retests_missed_mutants_classically…`: the plan predicted that emptying the plans is enough | it also passes `-j1`, and its comment says why | before this task, the run reused the map's concurrency verdict and ran no jobs probe. Now the jobs probe runs the CLI test with no mutant active. The probe finds the env-cleared executable before the mutants run, so the fallback reason is `environment_cleared`, not `environment_cleared_during_mutants`. `-j1` runs no probe. The plan's reading looked at the narrowed baseline only |
+| `the_report_counts_selected_mutants_by_the_kind_each_reason_serializes_as`: only the cause changes | the `Test`, `Unplanned` and `Unreached` reasons leave its list too | the variants are deleted |
+| `Rules` keeps `changes` and `packages`, and `resolve` keeps its `packages` parameter | both fields and the parameter are deleted. The rules tests' `marked` helper loses its `packages` parameter, so its verbatim calls lose `&Packages::default()` | Step 6: "let the compiler name what each deletion leaves dead". It named the two fields, then the parameter. **Tasks 32 and 33's verbatim calls `rules::resolve(&base, &head, &changes, &Packages::default())` now take three arguments.** Task 32 adds a read of `Changes::base_line` to `resolve`, so it may add `changes` back to `Rules` |
+| delete `in_support` and `support_depth` | `test_item_depth` goes too | `in_support` was its only reader |
+| `a_change_outside_a_body_selects_its_package…` is unchanged but for the cause | `..Packages::default()` leaves its `Packages` literal | `Packages` has one field now, so clippy's `needless_update` refuses it |
+| the `a_file_takes_test_code_and_roots…` `names` closure as written | `rustfmt` puts it on one line | formatting |
+| `mod.rs`'s module doc and `Reason::Package`'s doc are not named | each no longer names the body rule | they described the deleted rule |
+
+**Changes that keep the outcome.** Each has its reason.
+
+| Change | Reason |
+|---|---|
+| each deleted item | nothing outside the deleted code and the tests deleted with it read it. The compiler named each one once its reader went |
+| `wanted_test` finds the selection with `find` and asks `!any` | with no `marked_tests`, the old `Some(index)` arm always returned `false`, so the answer is `true` exactly when the map does not list the test |
+| `wanted` in `test_mutants` maps `base_map` alone, not `scope.zip(base_map)` | `base_map` is `scope.and_then(|scope| scope.base.as_ref())`, so it is `Some` only when `scope` is, and the closure no longer reads `scope` |
+| `visit_trait_item_fn` tests `node.default.is_some()` | `function` no longer takes the body, so the binding had no reader |
+| `Resolution::marked` renders `Unresolved` as `full <kind>` | a deliberate behaviour change of a test helper, as the plan states: an expected empty set now fails on an unresolved input. The `// a note` rows test it |
+
+The body rule's removal is a deliberate behaviour change. F1's test, the rules test and the
+integration tests above pin it.
+
+### Finding: the lazy baseline proves kills by tests the narrowed baseline passed
+
+Found while working out the `proves_each_killer` departure, and not fixed here. In that run the
+narrowed baseline ran four plan tests, `tests::total_doubles_and_adds_one`,
+`pack::tests::pack_offsets_the_kind`, `tests::greeting_is_hello` and
+`nine_is_under_the_limit_and_ten_is_not`, and `baseline_tests` is 4. Kills by each of them were
+then proven again, one `scope.lazy_baseline.done` per command. `LazyBaselines::needs_proof`
+should skip a kill by a test the narrowed baseline passed. `app` has no binary target, so the
+two-programs rule in `from_passed` does not explain it. Not probed further: either the passed
+set's `(target, name)` keys differ from the kill's `FailedTest`, or the kill names no test. It
+fails safe: a needless proof costs one run of the command, never a kill. Before this task no
+integration test ran this path, because the narrowed baseline ran no test in it. Owner: the
+orchestrator.
+
+### Gates
+
+At the tree of `25ccf0c`, on 2026-12-07.
+
+| Gate | Result |
+|---|---|
+| `cargo fmt --all --check` | clean |
+| `cargo clippy --all-targets -- -D warnings`, and with `--all-features`, rustc 1.100.1, each after a touch | clean |
+| `cargo nextest run --all-features --test-threads 2 --no-fail-fast` | 735 passed, 3 skipped (`#[ignore]`d), 0 failed, 2 slow. 735 is Task 27's 742, less the 8 tests this task deleted, plus F1's test. The other changed tests were renamed or replaced one for one |
