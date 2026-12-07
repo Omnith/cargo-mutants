@@ -28,27 +28,18 @@ pub(crate) struct Tree {
     /// path.
     files: BTreeMap<Utf8PathBuf, IndexedFile>,
     crates: Vec<CrateRoot>,
-    /// The names that a `macro_rules!` in an indexed file defines.
-    macro_names: BTreeSet<String>,
 }
 
 /// Where a line of a file sits, as the scope rules read it (design, Part 2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Place<'t> {
+pub(crate) enum Place {
     /// The line holds no token: it is blank, or holds only a comment that is not a doc
     /// comment.
     NoToken,
     /// Test-only code. Only the test targets whose crate roots reach the file compile it.
     TestOnly,
-    /// Production code wholly inside the body of `function`, in no item nested in the
-    /// body and in no invocation of a macro the trees define.
-    Body(&'t FnItem),
-    /// Production code inside a function's body, in an item nested in the body or in an
-    /// invocation of a macro the trees define. Either can emit an item that reaches past
-    /// the function.
-    InBodyItem,
-    /// Production code outside every function body.
-    OutsideBody,
+    /// Production code: any other line that holds a token, a doc comment included.
+    Production,
 }
 
 /// One indexed file.
@@ -103,19 +94,6 @@ pub(crate) struct FnItem {
     pub crate_path: Option<String>,
     /// Its lines, its attributes and doc comments included.
     pub lines: RangeInclusive<usize>,
-    /// The lines strictly between its body's braces, or `None` for a function with no
-    /// body, or one whose braces are on one line or on adjacent lines. A line that holds a
-    /// brace holds part of the signature or nothing, so it is never in the body.
-    pub body: Option<RangeInclusive<usize>>,
-    /// It is a `const fn`, whose body a constant can evaluate when the crate builds.
-    pub const_fn: bool,
-    /// It is test support: test-only code, or code under a `cfg` whose predicate names
-    /// `test` other than inside `not(…)`, such as `cfg(any(test, feature = "testing"))`.
-    pub support: bool,
-    /// The lines inside its body that an item nested in the body holds, and the lines of
-    /// each macro invocation inside the body with the last segment of the macro's path.
-    /// An item's entry has no path. A line in one may reach past the function.
-    pub opaque: Vec<(RangeInclusive<usize>, Option<String>)>,
 }
 
 impl Tree {
@@ -142,7 +120,6 @@ impl Tree {
                 krate: Some(index),
                 mod_dir: parent_dir(&krate.root),
                 test: false,
-                support: false,
             })
             .collect();
         // A file only `also` names is taken once the crate roots reach nothing more, so a
@@ -155,10 +132,8 @@ impl Tree {
                 krate: None,
                 mod_dir: parent_dir(file),
                 test: false,
-                support: false,
             })
             .collect();
-        let mut macro_names = BTreeSet::new();
         while let Some(reach) = queue.pop_front().or_else(|| also.pop_front()) {
             if let Some(indexed) = files.get_mut(&reach.file) {
                 // Another root, or another `mod` of one root, reaches a file already
@@ -184,12 +159,10 @@ impl Tree {
                 mut functions,
                 reached,
                 test_items,
-                macro_names: defined,
                 includes,
                 ..
             } = indexer;
             functions.sort_by(|a, b| (a.lines.start(), &a.path).cmp(&(b.lines.start(), &b.path)));
-            macro_names.extend(defined);
             // A file only `also` names is indexed, but nothing it declares is followed:
             // no crate root reaches what it reaches.
             let children = if reach.module.is_some() {
@@ -217,11 +190,6 @@ impl Tree {
                     .reaches
                     .iter()
                     .all(|by| by.test || crates[by.krate].test_only);
-            if indexed.test_only || indexed.reaches.iter().any(|by| by.support) {
-                for function in &mut indexed.functions {
-                    function.support = true;
-                }
-            }
         }
         // Take each indexed file's text only once the walk, which looks files up by
         // path, is done.
@@ -235,18 +203,11 @@ impl Tree {
         Ok(Tree {
             files,
             crates: crates.to_vec(),
-            macro_names,
         })
     }
 
     /// Where `line` of `file`, from 1, sits, or `None` for a file no crate root reaches.
-    /// `macros` are the names a `macro_rules!` defines, in either tree.
-    pub(crate) fn place(
-        &self,
-        file: &Utf8Path,
-        line: usize,
-        macros: &BTreeSet<String>,
-    ) -> Option<Place<'_>> {
+    pub(crate) fn place(&self, file: &Utf8Path, line: usize) -> Option<Place> {
         let indexed = self.files.get(file)?;
         if indexed.reaches.is_empty() {
             return None;
@@ -261,33 +222,7 @@ impl Tree {
         if indexed.test_only || indexed.test_items.iter().any(|item| item.contains(&line)) {
             return Some(Place::TestOnly);
         }
-        // Bodies that hold one line nest, so the outermost one starts first.
-        let Some(function) = indexed
-            .functions
-            .iter()
-            .filter(|function| {
-                function
-                    .body
-                    .as_ref()
-                    .is_some_and(|body| body.contains(&line))
-            })
-            .min_by_key(|function| function.body.as_ref().map(|body| *body.start()))
-        else {
-            return Some(Place::OutsideBody);
-        };
-        let opaque = function.opaque.iter().any(|(lines, name)| {
-            lines.contains(&line) && name.as_ref().is_none_or(|name| macros.contains(name))
-        });
-        Some(if opaque {
-            Place::InBodyItem
-        } else {
-            Place::Body(function)
-        })
-    }
-
-    /// The names that a `macro_rules!` anywhere in the tree defines, in a body or not.
-    pub(crate) fn macro_names(&self) -> &BTreeSet<String> {
-        &self.macro_names
+        Some(Place::Production)
     }
 
     /// Every crate root that reaches `file`.
@@ -353,14 +288,6 @@ impl Tree {
             })
     }
 
-    /// The functions of `file`, ordered by first line, then path.
-    pub(crate) fn functions_in(&self, file: &Utf8Path) -> impl Iterator<Item = &FnItem> {
-        self.files
-            .get(file)
-            .into_iter()
-            .flat_map(|file| &file.functions)
-    }
-
     /// The crate roots the tree was parsed from.
     pub(crate) fn crates(&self) -> &[CrateRoot] {
         &self.crates
@@ -381,8 +308,6 @@ struct Reached {
     krate: usize,
     /// A `#[cfg(test)]` module on the way declared it.
     test: bool,
-    /// A `cfg` that names `test` was on an item or module on the way.
-    support: bool,
 }
 
 impl Reached {
@@ -391,7 +316,6 @@ impl Reached {
         Some(Reached {
             krate: reach.krate?,
             test: reach.test,
-            support: reach.support,
         })
     }
 }
@@ -412,9 +336,6 @@ struct Reach {
     mod_dir: Utf8PathBuf,
     /// A `#[cfg(test)]` module declared it, so its functions are test code.
     test: bool,
-    /// A `cfg` that names `test` other than inside `not(…)` is on an item or module that
-    /// declared it, so its functions are test support.
-    support: bool,
 }
 
 impl Reach {
@@ -424,7 +345,6 @@ impl Reach {
         Reach {
             krate: parent.krate,
             test: self.test || parent.test,
-            support: self.support || parent.support,
             ..self.clone()
         }
     }
@@ -446,14 +366,6 @@ struct Indexer<'a> {
     test_depth: usize,
     /// The lines of each item that is test code, its attributes included.
     test_items: Vec<RangeInclusive<usize>>,
-    /// How many items that are test code enclose the item being visited, itself
-    /// included.
-    test_item_depth: usize,
-    /// How many items under a `cfg` that names `test` enclose the item being visited,
-    /// itself included.
-    support_depth: usize,
-    /// The names its `macro_rules!` items define, at any depth.
-    macro_names: BTreeSet<String>,
     /// The files its `include_str!`, `include_bytes!` and `include!` invocations name.
     includes: Vec<Utf8PathBuf>,
 }
@@ -470,38 +382,23 @@ impl<'a> Indexer<'a> {
             reached: Vec::new(),
             test_depth: 0,
             test_items: Vec::new(),
-            test_item_depth: 0,
-            support_depth: 0,
-            macro_names: BTreeSet::new(),
             includes: Vec::new(),
         }
     }
 
     /// Visit an item with outer and inner attributes `attrs` that spans `span`, counting
-    /// it as test code or as test support by those attributes.
+    /// it as test code by those attributes.
     fn attributed(
         &mut self,
         attrs: &[Attribute],
         span: proc_macro2::Span,
         visit: impl FnOnce(&mut Self),
     ) {
-        let test = attrs.iter().any(is_test_attribute);
-        let support = attrs.iter().any(is_cfg_support);
-        if test {
+        if attrs.iter().any(is_test_attribute) {
             self.test_items
                 .push(first_line(attrs, span)..=span.end().line);
         }
-        self.test_item_depth += usize::from(test);
-        self.support_depth += usize::from(support);
         visit(self);
-        self.support_depth -= usize::from(support);
-        self.test_item_depth -= usize::from(test);
-    }
-
-    /// Whether the item being visited is test support by the items around it in this
-    /// file.
-    fn in_support(&self) -> bool {
-        self.test_item_depth > 0 || self.support_depth > 0
     }
 
     fn mod_dir(&self) -> &Utf8Path {
@@ -523,10 +420,8 @@ impl<'a> Indexer<'a> {
     fn function(
         &mut self,
         name: String,
-        const_fn: bool,
         attrs: &[Attribute],
         node: &impl ToTokens,
-        body: &syn::Block,
         visit: impl FnOnce(&mut Self),
     ) {
         let span = node.span();
@@ -541,19 +436,11 @@ impl<'a> Indexer<'a> {
                 .collect::<Vec<_>>()
                 .join("::")
         });
-        let inside = body.brace_token.span.open().start().line + 1
-            ..=body.brace_token.span.close().start().line - 1;
-        let mut opaque = Opaque::default();
-        opaque.visit_block(body);
         self.functions.push(FnItem {
             file: self.reach.file.clone(),
             path,
             crate_path,
             lines: first..=span.end().line,
-            body: (!inside.is_empty()).then_some(inside),
-            const_fn,
-            support: self.in_support(),
-            opaque: opaque.0,
         });
         visit(self);
         self.namespace.pop();
@@ -634,43 +521,22 @@ impl<'ast> Visit<'ast> for Indexer<'_> {
     }
 
     fn visit_item_fn(&mut self, node: &'ast ItemFn) {
-        self.function(
-            node.sig.ident.to_string(),
-            node.sig.constness.is_some(),
-            &node.attrs,
-            node,
-            &node.block,
-            |this| {
-                syn::visit::visit_item_fn(this, node);
-            },
-        );
+        self.function(node.sig.ident.to_string(), &node.attrs, node, |this| {
+            syn::visit::visit_item_fn(this, node);
+        });
     }
 
     fn visit_impl_item_fn(&mut self, node: &'ast ImplItemFn) {
-        self.function(
-            node.sig.ident.to_string(),
-            node.sig.constness.is_some(),
-            &node.attrs,
-            node,
-            &node.block,
-            |this| {
-                syn::visit::visit_impl_item_fn(this, node);
-            },
-        );
+        self.function(node.sig.ident.to_string(), &node.attrs, node, |this| {
+            syn::visit::visit_impl_item_fn(this, node);
+        });
     }
 
     fn visit_trait_item_fn(&mut self, node: &'ast TraitItemFn) {
-        if let Some(body) = &node.default {
-            self.function(
-                node.sig.ident.to_string(),
-                node.sig.constness.is_some(),
-                &node.attrs,
-                node,
-                body,
-                |this| {
-                    syn::visit::visit_trait_item_fn(this, node);
-                },
-            );
+        if node.default.is_some() {
+            self.function(node.sig.ident.to_string(), &node.attrs, node, |this| {
+                syn::visit::visit_trait_item_fn(this, node);
+            });
         } else {
             syn::visit::visit_trait_item_fn(self, node);
         }
@@ -753,16 +619,10 @@ impl<'ast> Visit<'ast> for Indexer<'_> {
             krate: None,
             mod_dir,
             test: test || self.test_depth > 0,
-            support: self.in_support(),
         });
     }
 
     fn visit_item_macro(&mut self, node: &'ast ItemMacro) {
-        if let Some(ident) = &node.ident
-            && node.mac.path.is_ident("macro_rules")
-        {
-            self.macro_names.insert(ident.to_string());
-        }
         // `include!` reads its file relative to the file it is written in, and the
         // file's items join the module the invocation is in.
         if node.mac.path.is_ident("include")
@@ -780,7 +640,6 @@ impl<'ast> Visit<'ast> for Indexer<'_> {
                 krate: None,
                 mod_dir: self.mod_dir().to_owned(),
                 test: self.test_depth > 0,
-                support: self.in_support(),
             });
         }
         syn::visit::visit_item_macro(self, node);
@@ -828,33 +687,6 @@ fn is_test_attribute(attr: &Attribute) -> bool {
             .is_some_and(|s| s.ident == "test")
 }
 
-/// Whether `attr` is a `cfg` whose predicate names `test` other than inside `not(…)`,
-/// such as `cfg(any(test, feature = "testing"))`.
-fn is_cfg_support(attr: &Attribute) -> bool {
-    /// Whether `tokens` name `test` outside every `not(…)` group.
-    fn names_test(tokens: TokenStream) -> bool {
-        let mut tokens = tokens.into_iter().peekable();
-        while let Some(token) = tokens.next() {
-            match token {
-                TokenTree::Ident(ident) if ident == "test" => return true,
-                TokenTree::Ident(ident) if ident == "not" => {
-                    tokens.next_if(|next| matches!(next, TokenTree::Group(_)));
-                }
-                TokenTree::Group(group) if names_test(group.stream()) => return true,
-                _ => {}
-            }
-        }
-        false
-    }
-    if !attr.path().is_ident("cfg") {
-        return false;
-    }
-    let syn::Meta::List(list) = &attr.meta else {
-        return false;
-    };
-    names_test(list.tokens.clone())
-}
-
 /// The attributes of `item`, outer and inner, or none for tokens `syn` keeps whole.
 fn item_attributes(item: &syn::Item) -> &[Attribute] {
     match item {
@@ -874,41 +706,6 @@ fn item_attributes(item: &syn::Item) -> &[Attribute] {
         syn::Item::Union(item) => &item.attrs,
         syn::Item::Use(item) => &item.attrs,
         _ => &[],
-    }
-}
-
-/// Collects the lines of each item nested in a function's body, with no path, and of each
-/// macro invocation in it, with the last segment of the macro's path. It does not
-/// descend into a nested item, whose whole range it records.
-#[derive(Default)]
-struct Opaque(Vec<(RangeInclusive<usize>, Option<String>)>);
-
-impl Opaque {
-    fn invocation(&mut self, attrs: &[Attribute], mac: &syn::Macro) {
-        let span = mac.span();
-        let name = mac.path.segments.last().map(|s| s.ident.to_string());
-        self.0
-            .push((first_line(attrs, span)..=span.end().line, name));
-    }
-}
-
-impl<'ast> Visit<'ast> for Opaque {
-    fn visit_item(&mut self, node: &'ast syn::Item) {
-        let span = node.span();
-        self.0.push((
-            first_line(item_attributes(node), span)..=span.end().line,
-            None,
-        ));
-    }
-
-    fn visit_expr_macro(&mut self, node: &'ast syn::ExprMacro) {
-        self.invocation(&node.attrs, &node.mac);
-        syn::visit::visit_expr_macro(self, node);
-    }
-
-    fn visit_stmt_macro(&mut self, node: &'ast syn::StmtMacro) {
-        self.invocation(&node.attrs, &node.mac);
-        syn::visit::visit_stmt_macro(self, node);
     }
 }
 
@@ -1142,9 +939,8 @@ mod test {
         );
     }
 
-    /// Each line sits in one place: no token, test-only code, the body of a production
-    /// function, an item or a tree macro's invocation inside a body, or production code
-    /// outside every body (design, Part 2).
+    /// Each line sits in one place: no token, test-only code, or production code (design,
+    /// Part 2).
     #[test]
     fn each_line_sits_in_one_place() {
         let lib = indoc! {r#"
@@ -1209,48 +1005,32 @@ mod test {
             ("tests/common/mod.rs", "pub fn setup() -> u32 {\n    7\n}\n"),
             ("tests/fixtures/x.rs", "pub fn x() -> u32 {\n    9\n}\n"),
         ]);
-        let place = |file: &str, line: usize| match tree.place(
-            Utf8Path::new(file),
-            line,
-            tree.macro_names(),
-        ) {
-            Some(Place::NoToken) => "no token".to_owned(),
-            Some(Place::TestOnly) => "test-only".to_owned(),
-            Some(Place::Body(function)) => format!("body {}", function.path),
-            Some(Place::InBodyItem) => "in a body's item".to_owned(),
-            Some(Place::OutsideBody) => "outside".to_owned(),
-            None => "unreached".to_owned(),
+        let place = |file: &str, line: usize| match tree.place(Utf8Path::new(file), line) {
+            Some(Place::NoToken) => "no token",
+            Some(Place::TestOnly) => "test-only",
+            Some(Place::Production) => "production",
+            None => "unreached",
         };
         let rows = [
-            ("src/lib.rs", 3, "outside"),
             // A doc comment is an attribute of its item.
-            ("src/lib.rs", 6, "outside"),
-            ("src/lib.rs", 7, "outside"),
+            ("src/lib.rs", 6, "production"),
             ("src/lib.rs", 8, "no token"),
-            ("src/lib.rs", 9, "body f"),
-            // A macro the tree does not define expands where it is.
-            ("src/lib.rs", 10, "body f"),
-            // One the tree defines can emit an item that reaches past the function.
-            ("src/lib.rs", 11, "in a body's item"),
-            // Any item declared in a body, whatever its kind.
-            ("src/lib.rs", 14, "in a body's item"),
-            ("src/lib.rs", 15, "body g"),
+            ("src/lib.rs", 9, "production"),
+            // A tree macro's invocation, and an item declared in a body.
+            ("src/lib.rs", 11, "production"),
+            ("src/lib.rs", 14, "production"),
             // A `cfg(test)` field or statement is not an item, so it is production.
-            ("src/lib.rs", 18, "outside"),
-            ("src/lib.rs", 19, "outside"),
-            ("src/lib.rs", 22, "body h"),
-            ("src/lib.rs", 23, "body h"),
-            // A body on its signature's line is not wholly inside the body.
-            ("src/lib.rs", 26, "outside"),
+            ("src/lib.rs", 18, "production"),
+            ("src/lib.rs", 19, "production"),
             // `cfg(any(test, …))` can compile into another package's build.
-            ("src/lib.rs", 30, "body testing::seed"),
+            ("src/lib.rs", 30, "production"),
             ("src/lib.rs", 33, "test-only"),
             ("src/lib.rs", 35, "test-only"),
             ("src/lib.rs", 37, "test-only"),
             ("src/lib.rs", 40, "test-only"),
             ("src/lib.rs", 41, "test-only"),
             // A library root reaches this file, so it is production.
-            ("src/shared.rs", 2, "body s"),
+            ("src/shared.rs", 2, "production"),
             // Only a test root reaches these.
             ("tests/it.rs", 3, "test-only"),
             ("tests/it.rs", 6, "test-only"),
@@ -1332,7 +1112,7 @@ mod test {
         // Each item's attribute is on its own lines, so the test items are these ranges.
         let test_only = [1..=26, 29..=36, 40..=47, 51..=58];
         for line in 1..=60 {
-            let place = tree.place(Utf8Path::new("src/lib.rs"), line, tree.macro_names());
+            let place = tree.place(Utf8Path::new("src/lib.rs"), line);
             assert_eq!(
                 place == Some(Place::TestOnly),
                 test_only.iter().any(|lines| lines.contains(&line)),
@@ -1341,11 +1121,11 @@ mod test {
         }
     }
 
-    /// A file is test-only, test support, and of each crate root, by every way a root
-    /// reaches it: through a `mod` or an `include!`, under each `cfg` on the way. A crate
-    /// that includes a file as data is that file's includer.
+    /// A file is test-only, and of each crate root, by every way a root reaches it: through
+    /// a `mod` or an `include!`, under each `cfg` on the way. A crate that includes a file
+    /// as data is that file's includer.
     #[test]
-    fn a_file_takes_test_code_support_and_roots_from_every_way_a_root_reaches_it() {
+    fn a_file_takes_test_code_and_roots_from_every_way_a_root_reaches_it() {
         let lib = indoc! {r#"
             #[cfg(test)]
             mod helpers;
@@ -1408,15 +1188,9 @@ mod test {
             ),
             ("other/src/a.rs", "pub fn a() {}\n"),
         ]);
-        let place = |file: &str, line: usize| match tree.place(
-            Utf8Path::new(file),
-            line,
-            tree.macro_names(),
-        ) {
+        let place = |file: &str, line: usize| match tree.place(Utf8Path::new(file), line) {
             Some(Place::TestOnly) => "test-only".to_owned(),
-            Some(Place::Body(function)) => format!("body {}", function.path),
-            Some(Place::InBodyItem) => "in a body's item".to_owned(),
-            Some(Place::OutsideBody) => "outside".to_owned(),
+            Some(Place::Production) => "production".to_owned(),
             other => format!("{other:?}"),
         };
         let places = [
@@ -1424,50 +1198,26 @@ mod test {
             ("src/helpers/sub.rs", 2, "test-only"),
             ("src/t/inner.rs", 2, "test-only"),
             ("src/gen_test.rs", 2, "test-only"),
-            ("src/gen.rs", 2, "body g"),
-            // Test support is production code to the selection.
-            ("src/testing.rs", 2, "body seed"),
-            ("src/lib.rs", 19, "body plain"),
-            // A closing brace's line is outside the body.
-            ("src/lib.rs", 20, "outside"),
-            ("src/lib.rs", 31, "in a body's item"),
-            ("src/lib.rs", 32, "body stmt"),
+            ("src/gen.rs", 2, "production"),
+            // `cfg(any(test, …))` is production code.
+            ("src/testing.rs", 2, "production"),
+            ("src/testing/deeper.rs", 2, "production"),
+            ("src/lib.rs", 19, "production"),
         ];
         for (file, line, expected) in places {
             assert_eq!(place(file, line), expected, "{file}:{line}");
         }
-        let support = tree
-            .functions()
-            .map(|f| (f.path.as_str(), f.support))
-            .collect::<BTreeMap<_, _>>();
-        assert_eq!(
-            support,
-            BTreeMap::from([
-                ("a", false),
-                ("a_test", true),
-                ("d", true),
-                ("data", false),
-                ("e", false),
-                ("g", false),
-                ("gt", true),
-                ("h", true),
-                ("hs", true),
-                ("i", true),
-                ("l", false),
-                ("n", false),
-                ("plain", false),
-                ("seed", true),
-                ("stmt", false),
-            ])
-        );
-        let names = |roots: Vec<&CrateRoot>| roots.iter().map(|r| r.name.clone()).collect_vec();
+        let names = |roots: Vec<&CrateRoot>| roots.iter().map(|r| r.root.to_string()).collect_vec();
         let roots_of = |file: &str| names(tree.roots_of(Utf8Path::new(file)));
         let includers = |file: &str| names(tree.includers(Utf8Path::new(file)));
-        assert_eq!(roots_of("src/shared/nested.rs"), ["p", "it"]);
-        assert_eq!(roots_of("src/lib.rs"), ["p"]);
-        assert_eq!(roots_of("tests/it.rs"), ["it"]);
+        assert_eq!(
+            roots_of("src/shared/nested.rs"),
+            ["src/lib.rs", "tests/it.rs"]
+        );
+        assert_eq!(roots_of("src/lib.rs"), ["src/lib.rs"]);
+        assert_eq!(roots_of("tests/it.rs"), ["tests/it.rs"]);
         for file in ["other/src/a.rs", "other/src/b.rs", "other/src/c.rs"] {
-            assert_eq!(includers(file), ["p"], "{file}");
+            assert_eq!(includers(file), ["src/lib.rs"], "{file}");
         }
         // The crate that includes it also reaches it.
         assert_eq!(includers("src/shared/mod.rs"), Vec::<String>::new());

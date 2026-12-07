@@ -94,7 +94,7 @@ use crate::package::PackageSelection;
 use crate::path::Utf8PathSlashes;
 use crate::scenario::Scenario;
 use crate::scope::tree::{CrateRoot, Tree};
-use crate::scope::{Reason, ScopeRecord, ScopeReport, Source};
+use crate::scope::{Reason, ScopeRecord, ScopeReport};
 use crate::timeouts::Timeouts;
 use crate::workspace::{Workspace, compile_time_packages, rust_sources};
 use crate::{BaselineStrategy, Result};
@@ -701,19 +701,6 @@ fn fallback_time_by_reason(
     times
 }
 
-/// The concurrent verdict a scoped run takes from its map, with the workers it was
-/// measured at. A change other than a body edit of production code takes none: it may
-/// change what the tests share, and the map's run never ran that alongside its copies.
-fn map_verdict(scope: Option<&ScopeRecord>) -> Option<(bool, usize)> {
-    scope
-        .filter(|scope| scope.verdict_holds)
-        .and_then(|scope| scope.base.as_ref())
-        .and_then(|map| {
-            map.concurrent_baseline_passed
-                .map(|passed| (passed, map.test_jobs))
-        })
-}
-
 /// Test mutants using a schema, falling back to the classic path for mutants that
 /// can't be embedded.
 ///
@@ -1154,21 +1141,7 @@ pub(crate) fn test_mutants(
     let embedded_selections = &selections[..embedded_selections];
     // A timed run of the tests in as many copies at once as `--jobs` says.
     let mut jobs_run = None;
-    // A scoped run takes the verdict from its map. The verdict holds only at the number
-    // of copies it was measured at, so that number caps the workers.
-    let map_verdict = map_verdict(scope);
-    if let Some(scope) = report.scope.as_mut() {
-        scope.front_half.concurrent_baseline = Some(if map_verdict.is_some() {
-            Source::FromMap
-        } else {
-            Source::Run
-        });
-    }
-    let concurrent_passed = if let Some((passed, map_jobs)) = map_verdict {
-        let jobs = options.jobs.map_or(map_jobs, |jobs| jobs.min(map_jobs));
-        report.test_jobs = jobs.clamp(1, work.len().max(1));
-        Some(passed)
-    } else if let Some(jobs) = options.jobs {
+    let concurrent_passed = if let Some(jobs) = options.jobs {
         report.test_jobs = jobs.clamp(1, work.len().max(1));
         if report.test_jobs > 1 {
             let start = Instant::now();
@@ -1215,7 +1188,6 @@ pub(crate) fn test_mutants(
     debug!(
         test_jobs = report.test_jobs,
         probed = !report.jobs_probe.is_empty(),
-        from_map = map_verdict.is_some(),
         "schemata.jobs.chosen"
     );
 
@@ -1293,11 +1265,8 @@ pub(crate) fn test_mutants(
         (Some(tools), true) => {
             let mut summary = SelectionSummary::new(confirm, unobserved_files);
             // Step (c): a scoped run collects only the tests the map can't answer for.
-            let wanted = scope.zip(base_map).map(|(scope, map)| {
-                move |key: &[String], test: &TestKey| {
-                    wanted_test(map, &scope.marked_tests, key, test)
-                }
-            });
+            let wanted = base_map
+                .map(|map| move |key: &[String], test: &TestKey| wanted_test(map, key, test));
             let collected = collect_in_copy(
                 &runner,
                 workspace,
@@ -2093,26 +2062,16 @@ fn add_map_known_tests(
 }
 
 /// True if coverage is collected for `test` of the selection run by `key`, in a scoped
-/// run: a test the map does not list, or one a mark reached. The map answers for the rest.
-fn wanted_test(
-    map: &CoverageMap,
-    marked_tests: &BTreeSet<(usize, u32)>,
-    key: &[String],
-    test: &TestKey,
-) -> bool {
-    let Some(selection) = map.selections.iter().position(|s| s.key == key) else {
+/// run: a test the map does not list. The map answers for the rest. A mutant with no plan
+/// in the map, such as one in a new function, takes its plan from these tests alone.
+fn wanted_test(map: &CoverageMap, key: &[String], test: &TestKey) -> bool {
+    let Some(selection) = map.selections.iter().find(|s| s.key == key) else {
         return true;
     };
-    match map.selections[selection]
+    !selection
         .tests
         .iter()
-        .position(|at_map| TestKey::of_map(at_map) == *test)
-    {
-        None => true,
-        Some(index) => {
-            u32::try_from(index).is_ok_and(|index| marked_tests.contains(&(selection, index)))
-        }
-    }
+        .any(|at_map| TestKey::of_map(at_map) == *test)
 }
 
 /// A scoped run's plan for a mutant: its plan in the map, at index `at_map` of the map's
@@ -2516,26 +2475,6 @@ mod test {
         );
     }
 
-    #[test]
-    fn a_scoped_run_takes_the_map_s_concurrent_verdict_only_when_the_verdict_holds() {
-        let mut map = CoverageMap::empty();
-        map.concurrent_baseline_passed = Some(true);
-        map.test_jobs = 4;
-        let record = |verdict_holds: bool| ScopeRecord {
-            map: "coverage.json".into(),
-            full_input: None,
-            reasons: HashMap::new(),
-            base: Some(map.clone()),
-            at_map: HashMap::new(),
-            marked_tests: BTreeSet::new(),
-            verdict_holds,
-        };
-        assert_eq!(map_verdict(Some(&record(true))), Some((true, 4)));
-        // A change outside a production function's body may make the tests interfere.
-        assert_eq!(map_verdict(Some(&record(false))), None);
-        assert_eq!(map_verdict(None), None);
-    }
-
     // the integration test of this count reaches it through a child process that the
     // mutant id does not reach, so only an in-process test catches its mutant quickly
     #[test]
@@ -2546,8 +2485,6 @@ mod test {
             reasons: HashMap::new(),
             base: None,
             at_map: HashMap::new(),
-            marked_tests: BTreeSet::new(),
-            verdict_holds: false,
         };
         let mut report = Report {
             scope: Some(record.report()),

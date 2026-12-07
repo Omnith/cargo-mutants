@@ -2,10 +2,9 @@
 //!
 //! The diff's base side is read at the map's tree, rebuilt from the tree with the diff
 //! reversed. Its head side is read at the head H, the tree being tested. Each changed
-//! line marks the production function whose body holds it, the test targets that compile
-//! it, or its package (`rules`). The tests the map says executed a marked function, the
-//! marked targets' tests and the marked packages select the mutants (`select`). An input
-//! no rule resolves selects every mutant, and says which input.
+//! line marks the test targets that compile it, or its package (`rules`). The marked
+//! targets' tests and the marked packages select the mutants (`select`). An input no rule
+//! resolves selects every mutant, and says which input.
 //!
 //! See `docs/work/coverage-scope/design.md`.
 
@@ -37,7 +36,7 @@ use crate::in_diff::DiffFilterError;
 use crate::mutant::Mutant;
 use crate::options::Options;
 use crate::path::Utf8PathSlashes;
-use crate::workspace::{Workspace, compile_time_packages, rust_sources};
+use crate::workspace::{Workspace, rust_sources};
 
 /// Why a mutant was selected: `selection_reason` on each mutant's record in
 /// `schemata.json`, and in `--list --json`.
@@ -46,10 +45,9 @@ use crate::workspace::{Workspace, compile_time_packages, rust_sources};
 pub(crate) enum Reason {
     /// It is on a line the diff changed.
     InDiff,
-    /// The diff changed production code of `package` in a way the body rule does not
-    /// hold, for `cause`. The mutant is in that package or one that depends on it, or a
-    /// test of those packages executed it at the map. `package` is the directory from the
-    /// tree root, `.` for the root.
+    /// The diff changed production code of `package`, for `cause`. The mutant is in that
+    /// package or one that depends on it, or a test of those packages executed it at the
+    /// map. `package` is the directory from the tree root, `.` for the root.
     Package { package: String, cause: Cause },
     /// The diff changed test-only code of the test target whose crate root is `source` in
     /// `package`, for `cause`. A test of that target executed the mutant at the map, or
@@ -59,13 +57,6 @@ pub(crate) enum Reason {
         source: String,
         cause: Cause,
     },
-    /// A test in its plan executed `item`, a function whose body the diff changed.
-    Test { test: String, item: String },
-    /// Its plan is `all`, and the diff marked `item` in its selection.
-    Unplanned { item: String },
-    /// Its plan is `none`, and the diff marked `item`, which holds it. A change there can
-    /// make a mutant no test reached reachable, or one that did not compile viable.
-    Unreached { item: String },
     /// Every mutant runs, because of `input`.
     Full { input: FullInput },
 }
@@ -75,25 +66,9 @@ pub(crate) enum Reason {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum Cause {
-    /// A line that holds a token outside every function body: a signature, an attribute
-    /// or a doc comment, an item, a field, a `use`, a `mod`, or a macro's definition or
-    /// invocation outside a body.
-    OutsideBody { file: String, line: usize },
-    /// A line inside a body, in an item nested in the body or in an invocation of a macro
-    /// the trees define. Either can emit an item, such as an impl, that reaches past the
-    /// function.
-    ItemInBody { file: String, line: usize },
-    /// A line inside a body whose code runs when a crate builds: a `const fn`, a build
-    /// script, a proc-macro, or a package a build script or a proc-macro depends on. No
-    /// test's coverage sees it run.
-    CompileTime { file: String, line: usize },
-    /// A line inside the body of a function the map holds no record of by its path, such
-    /// as one new since the map.
-    UnknownFunction {
-        file: String,
-        line: usize,
-        item: String,
-    },
+    /// A line of production code that holds a token, a doc comment included. Cargo
+    /// compiles it into its package and the packages that depend on it.
+    Production { file: String, line: usize },
     /// A renamed `.rs` file. The packages of both of its paths run.
     RenamedFile { file: String, base_path: String },
     /// A changed `.rs` file that an `include_str!`, `include_bytes!` or `include!` with a
@@ -107,9 +82,6 @@ pub(crate) enum Cause {
 /// Where a change reaches every test through the build, read from `cargo metadata`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Packages {
-    /// Proc-macro packages, and the workspace packages that a build script or a
-    /// proc-macro depends on, by directory from the tree root.
-    pub compile_time: BTreeSet<Utf8PathBuf>,
     /// For each workspace package, the workspace packages that depend on it, directly or
     /// not, by directory. A new impl in one can make a mutant in another compile.
     pub dependents: BTreeMap<Utf8PathBuf, BTreeSet<Utf8PathBuf>>,
@@ -134,8 +106,6 @@ pub(crate) enum FullInput {
     ConfigDiffers,
     /// The map was collected on another operating system or architecture.
     MachineDiffers { map_os: String, map_arch: String },
-    /// A mark that no test executed, in a selection whose coverage is incomplete.
-    UnobservedChange { item: String },
     /// A mutant whose position and description match no mutant of the map.
     MutantNotInMap { mutant: String },
     /// A changed file that changes how crates build or how their tests run, such as
@@ -161,7 +131,6 @@ impl FullInput {
             FullInput::ArgumentsDiffer { .. } => "arguments_differ",
             FullInput::ConfigDiffers => "config_differs",
             FullInput::MachineDiffers { .. } => "machine_differs",
-            FullInput::UnobservedChange { .. } => "unobserved_change",
             FullInput::MutantNotInMap { .. } => "mutant_not_in_map",
             FullInput::BuildInput { .. } => "build_input",
             FullInput::UnreachedFile { .. } => "unreached_file",
@@ -264,11 +233,6 @@ pub(crate) struct ScopeRecord {
     /// Each mutant's index in the map's `mutants`, by its name with its line and column,
     /// for those the map holds at the same position and with the same description.
     pub at_map: HashMap<String, usize>,
-    /// The map's tests a body mark reached, by their selection's index and their index there.
-    pub marked_tests: BTreeSet<(usize, u32)>,
-    /// Every mark is a body edit of production code that is not test support, so the
-    /// map's verdict on tests run at once holds (`rules::verdict_holds`).
-    pub verdict_holds: bool,
 }
 
 /// The record of a scoped run, as `schemata.json` → `scope` holds it.
@@ -288,9 +252,6 @@ pub(crate) struct ScopeReport {
 /// The front half of a scoped run: what the map answered, and what ran.
 #[derive(Debug, Clone, Default, Serialize)]
 pub(crate) struct FrontHalf {
-    /// Where the verdict on tests run at once came from, step (a).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub concurrent_baseline: Option<Source>,
     /// Step (b): the tests the narrowed baseline ran, and its seconds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub baseline_tests: Option<usize>,
@@ -303,16 +264,6 @@ pub(crate) struct FrontHalf {
     /// Step (c): the tests coverage was collected for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub collected_tests: Option<usize>,
-}
-
-/// Where a front-half answer came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Source {
-    /// The map held it, so nothing ran.
-    FromMap,
-    /// This run measured it, as an unscoped run does.
-    Run,
 }
 
 impl ScopeRecord {
@@ -390,7 +341,7 @@ impl fmt::Display for ScopeError {
 /// checks it, on every file it names. A map another cargo-mutants wrote, or one whose
 /// arguments, packages, configuration or target differ from this run's, runs every
 /// mutant. Otherwise every workspace member is parsed at the base and at the head, and
-/// each changed line resolves to the body, target or package rule against them.
+/// each changed line resolves to the target or the package rule against them.
 ///
 /// # Errors
 ///
@@ -422,8 +373,6 @@ pub(crate) fn scope_mutants(
         reasons: HashMap::new(),
         base: None,
         at_map: HashMap::new(),
-        marked_tests: BTreeSet::new(),
-        verdict_holds: false,
     };
     let mut marks = 0;
     let map = match read {
@@ -447,8 +396,7 @@ pub(crate) fn scope_mutants(
                 Ok(Err(input)) => Selection::Full(input),
                 Ok(Ok(trees)) => {
                     let packages = workspace_packages.packages();
-                    let resolution = rules::resolve(&trees.base, &trees.head, &changes, &packages);
-                    record.verdict_holds = rules::verdict_holds(&resolution);
+                    let resolution = rules::resolve(&trees.base, &trees.head, &changes);
                     if let Resolution::Marked(found) = &resolution {
                         marks = found.len();
                     }
@@ -466,7 +414,6 @@ pub(crate) fn scope_mutants(
                         .zip(located.at_map)
                         .filter_map(|(mutant, index)| Some((mutant.name(true), index?)))
                         .collect();
-                    record.marked_tests = located.marked_tests;
                     located.selection
                 }
             };
@@ -490,7 +437,6 @@ pub(crate) fn scope_mutants(
                 );
             }
             record.full_input = Some(input);
-            record.verdict_holds = false;
             mutants
         }
         Selection::Scoped(reasons) => mutants
@@ -538,8 +484,6 @@ struct WorkspacePackages {
     /// The workspace packages each depends on directly, any kind, by name.
     depends_on: BTreeMap<String, BTreeSet<String>>,
     crates: Vec<CrateRoot>,
-    /// See [`Packages::compile_time`].
-    compile_time: BTreeSet<Utf8PathBuf>,
 }
 
 impl WorkspacePackages {
@@ -560,9 +504,7 @@ impl WorkspacePackages {
             dirs: BTreeMap::new(),
             depends_on: BTreeMap::new(),
             crates: Vec::new(),
-            compile_time: BTreeSet::new(),
         };
-        let compile_time_names = compile_time_packages(metadata);
         for package in &workspace {
             let name = package.name.to_string();
             let dir = relative(&package.manifest_path);
@@ -575,12 +517,10 @@ impl WorkspacePackages {
                     .filter(|dep| names.contains(dep))
                     .collect(),
             );
-            let mut proc_macro = false;
             for target in &package.targets {
                 let Ok(crate_root) = target.src_path.strip_prefix(root) else {
                     continue;
                 };
-                proc_macro |= target.kind.contains(&TargetKind::ProcMacro);
                 packages.crates.push(CrateRoot {
                     name: target.name.replace('-', "_"),
                     root: Utf8PathBuf::from(crate_root.to_slash_path()),
@@ -589,10 +529,6 @@ impl WorkspacePackages {
                     proc_macro: target.kind.contains(&TargetKind::ProcMacro),
                     test_only: is_test_only(&target.kind),
                 });
-            }
-            // `compile_time_packages` leaves out the proc-macro package itself.
-            if proc_macro || compile_time_names.contains(&name) {
-                packages.compile_time.insert(dir.clone());
             }
             packages.dirs.insert(name, dir);
         }
@@ -633,10 +569,7 @@ impl WorkspacePackages {
                     .insert(self.dirs[name].clone());
             }
         }
-        Packages {
-            compile_time: self.compile_time.clone(),
-            dependents,
-        }
+        Packages { dependents }
     }
 }
 
@@ -738,22 +671,6 @@ fn display_dir(dir: &Utf8Path) -> String {
     }
 }
 
-#[cfg(test)]
-impl Cause {
-    /// The `kind` it serializes as, as the selection tests compare it.
-    pub(crate) fn kind(&self) -> &'static str {
-        match self {
-            Cause::OutsideBody { .. } => "outside_body",
-            Cause::ItemInBody { .. } => "item_in_body",
-            Cause::CompileTime { .. } => "compile_time",
-            Cause::UnknownFunction { .. } => "unknown_function",
-            Cause::RenamedFile { .. } => "renamed_file",
-            Cause::IncludedFile { .. } => "included_file",
-            Cause::TestOnly { .. } => "test_only",
-        }
-    }
-}
-
 impl Reason {
     /// The `kind` it serializes as.
     pub(crate) fn kind(&self) -> &'static str {
@@ -761,9 +678,6 @@ impl Reason {
             Reason::InDiff => "in_diff",
             Reason::Package { .. } => "package",
             Reason::Target { .. } => "target",
-            Reason::Test { .. } => "test",
-            Reason::Unplanned { .. } => "unplanned",
-            Reason::Unreached { .. } => "unreached",
             Reason::Full { .. } => "full",
         }
     }
@@ -771,20 +685,19 @@ impl Reason {
 
 #[cfg(test)]
 impl Reason {
-    /// The reason as `in_diff`, `test <test> <item>` and so on, as the selection tests
-    /// compare it.
+    /// The reason as `in_diff`, `package <package> <cause kind>` and so on, as the
+    /// selection tests compare it.
     pub(crate) fn rendered(&self) -> String {
         match self {
             Reason::InDiff => "in_diff".to_owned(),
-            Reason::Package { package, cause } => format!("package {package} {}", cause.kind()),
+            Reason::Package { package, cause } => {
+                format!("package {package} {}", test_util::kind_of(cause))
+            }
             Reason::Target {
                 package,
                 source,
                 cause,
-            } => format!("target {package} {source} {}", cause.kind()),
-            Reason::Test { test, item } => format!("test {test} {item}"),
-            Reason::Unplanned { item } => format!("unplanned {item}"),
-            Reason::Unreached { item } => format!("unreached {item}"),
+            } => format!("target {package} {source} {}", test_util::kind_of(cause)),
             Reason::Full { input } => format!("full {}", input.kind()),
         }
     }
@@ -887,7 +800,7 @@ mod test {
     /// `kind` each reason serializes as.
     #[test]
     fn the_report_counts_selected_mutants_by_the_kind_each_reason_serializes_as() {
-        let cause = Cause::OutsideBody {
+        let cause = Cause::Production {
             file: "src/lib.rs".to_owned(),
             line: 1,
         };
@@ -903,16 +816,6 @@ mod test {
                 source: "tests/it.rs".to_owned(),
                 cause,
             },
-            Reason::Test {
-                test: "t".to_owned(),
-                item: "src/lib.rs: f".to_owned(),
-            },
-            Reason::Unplanned {
-                item: "src/lib.rs: f".to_owned(),
-            },
-            Reason::Unreached {
-                item: "src/lib.rs: f".to_owned(),
-            },
             Reason::Full {
                 input: FullInput::ConfigDiffers,
             },
@@ -927,8 +830,6 @@ mod test {
                 .collect(),
             base: None,
             at_map: HashMap::new(),
-            marked_tests: BTreeSet::new(),
-            verdict_holds: false,
         };
         let mut expected = serde_json::Map::new();
         for reason in &reasons {

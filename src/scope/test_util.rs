@@ -63,6 +63,14 @@ fn crate_root(path: &Utf8Path) -> Option<CrateRoot> {
     })
 }
 
+/// The `kind` tag `value` serializes with, as the test renderers compare it.
+pub(crate) fn kind_of(value: &impl serde::Serialize) -> String {
+    serde_json::to_value(value).expect("a test value serializes")["kind"]
+        .as_str()
+        .expect("the value serializes with a string `kind` tag")
+        .to_owned()
+}
+
 /// A set of owned strings, for comparing with a resolution's marks.
 pub(crate) fn set<const N: usize>(items: [&str; N]) -> BTreeSet<String> {
     items.into_iter().map(str::to_owned).collect()

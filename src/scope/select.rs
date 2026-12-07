@@ -1,7 +1,6 @@
 //! Select the mutants a diff can affect, against the coverage map of an earlier run.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::ops::RangeInclusive;
+use std::collections::BTreeMap;
 
 use camino::{Utf8Path, Utf8PathBuf};
 use itertools::Itertools;
@@ -10,7 +9,7 @@ use super::diff::Changes;
 use super::rules::{Mark, Resolution};
 use super::tree::Tree;
 use super::{Cause, FullInput, Packages, Reason, display_dir};
-use crate::coverage_map::{CoverageMap, Isolated, MapFunction, MapPlan, MapTest, line_hashes};
+use crate::coverage_map::{CoverageMap, MapPlan, MapTest, line_hashes};
 use crate::span::Span;
 
 /// A mutant at the head, as selection sees it.
@@ -31,9 +30,6 @@ pub(crate) enum Selection {
     Full(FullInput),
 }
 
-/// The target a map's doctests have, which names no crate of the tree.
-const DOCTESTS: &str = "rustdoc";
-
 /// Select the candidates the change can affect.
 ///
 /// The diff must start at the map's tree: a base file the map does not name, or a base
@@ -47,13 +43,8 @@ const DOCTESTS: &str = "rustdoc";
 /// target's crate, is `target`. A candidate whose position and description match no
 /// mutant of the map runs every mutant: an ordinal or a name alone would bind an equal
 /// mutant's plan.
-///
-/// A body mark becomes the map's records of its function, found by its path. None turns
-/// it into a package mark. Their tests select every mutant whose plan holds one. A body
-/// mark that reaches no test runs every mutant when its selection's coverage is
-/// incomplete, because a test coverage could not see may have executed it.
 #[cfg(test)]
-pub(crate) fn select(
+fn select(
     candidates: &[Candidate],
     resolution: &Resolution,
     changes: &Changes,
@@ -71,13 +62,9 @@ pub(crate) struct Located {
     /// Each candidate's mutant in the map, by its index in `map.mutants`, or `None` for a
     /// candidate on a changed line, or one the map does not hold.
     pub at_map: Vec<Option<usize>>,
-    /// The map's tests a body mark reached, by their selection's index and their index
-    /// there.
-    pub marked_tests: BTreeSet<(usize, u32)>,
 }
 
-/// As [`select`], with each candidate's mutant in the map and the tests the body marks
-/// reached.
+/// As [`select`], with each candidate's mutant in the map.
 pub(crate) fn select_located(
     candidates: &[Candidate],
     resolution: &Resolution,
@@ -101,13 +88,11 @@ pub(crate) fn select_located(
             }
         })
         .collect();
-    let mut marked_tests = BTreeSet::new();
     let selection = match resolution {
         Resolution::Unresolved(input) => Selection::Full(input.clone()),
         Resolution::Marked(marks) => {
             let selected = selector.check_base().and_then(|()| {
-                let reached = selector.reach(marks)?;
-                marked_tests = reached.tests.keys().copied().collect();
+                let reached = selector.reach(marks);
                 candidates
                     .iter()
                     .map(|candidate| selector.reason(candidate, changes, &reached))
@@ -119,11 +104,7 @@ pub(crate) fn select_located(
             }
         }
     };
-    Located {
-        selection,
-        at_map,
-        marked_tests,
-    }
+    Located { selection, at_map }
 }
 
 /// Whether `candidate` is on a line the diff changed at the head.
@@ -139,15 +120,6 @@ fn in_diff(candidate: &Candidate, changes: &Changes) -> bool {
 /// What the marks reached in the map.
 #[derive(Debug, Default)]
 struct Reached {
-    /// The tests a body mark reached, by their selection and their index there, each
-    /// with the first marked function that reached it.
-    tests: BTreeMap<(usize, u32), String>,
-    /// The selections a body mark found a function of, for their `all` plans, each with
-    /// the first such function.
-    selections: BTreeMap<usize, String>,
-    /// The base lines of each body mark the map holds a record of, with its function, by
-    /// file. They select the `none` plans they hold.
-    bodies: BTreeMap<Utf8PathBuf, Vec<(RangeInclusive<usize>, String)>>,
     /// The marked packages, by directory, each with its first cause.
     packages: BTreeMap<Utf8PathBuf, Cause>,
     /// The marked test targets, by package directory and source.
@@ -194,68 +166,11 @@ impl<'a> Selector<'a> {
         Ok(())
     }
 
-    /// The tests, selections, bodies, packages and test targets the marks reach.
-    fn reach(&self, marks: &[Mark]) -> Result<Reached, FullInput> {
+    /// The packages and test targets the marks reach.
+    fn reach(&self, marks: &[Mark]) -> Reached {
         let mut reached = Reached::default();
-        let incomplete = self
-            .map
-            .selections
-            .iter()
-            .enumerate()
-            .filter(|(_, selection)| !selection.complete)
-            .collect::<Vec<_>>();
         for mark in marks {
             match mark {
-                Mark::Body {
-                    file,
-                    path,
-                    lines,
-                    line,
-                    ..
-                } => {
-                    let item = format!("{file}: {path}");
-                    let functions = self.map_functions(file, path);
-                    if functions.is_empty() {
-                        for root in self.base.roots_of(file) {
-                            reached
-                                .packages
-                                .entry(root.package_dir.clone())
-                                .or_insert_with(|| Cause::UnknownFunction {
-                                    file: file.to_string(),
-                                    line: *line,
-                                    item: item.clone(),
-                                });
-                        }
-                        continue;
-                    }
-                    reached
-                        .bodies
-                        .entry(file.clone())
-                        .or_default()
-                        .push((lines.clone(), item.clone()));
-                    let mut executed = BTreeSet::new();
-                    for (index, function) in functions {
-                        reached
-                            .selections
-                            .entry(index)
-                            .or_insert_with(|| item.clone());
-                        executed.extend(function.tests.iter().map(|&test| (index, test)));
-                    }
-                    if executed.is_empty() && !incomplete.is_empty() {
-                        return Err(FullInput::UnobservedChange { item });
-                    }
-                    // A test coverage could not see may have executed what any mark found.
-                    for (index, selection) in &incomplete {
-                        for (test, record) in (0_u32..).zip(&selection.tests) {
-                            if record.result == Isolated::NoProfile || record.target == DOCTESTS {
-                                executed.insert((*index, test));
-                            }
-                        }
-                    }
-                    for key in executed {
-                        reached.tests.entry(key).or_insert_with(|| item.clone());
-                    }
-                }
                 Mark::Package { package_dir, cause } => {
                     reached
                         .packages
@@ -284,20 +199,7 @@ impl<'a> Selector<'a> {
                 }
             }
         }
-        Ok(reached)
-    }
-
-    /// The map's records of the function at `path` of `file`, by path, with their
-    /// selections' indexes.
-    fn map_functions(&self, file: &Utf8Path, path: &str) -> Vec<(usize, &'a MapFunction)> {
-        let wanted = format!("{file}: {path}");
-        self.map
-            .selections
-            .iter()
-            .enumerate()
-            .flat_map(|(index, selection)| selection.functions.iter().map(move |f| (index, f)))
-            .filter(|(_, function)| function.path.as_deref() == Some(wanted.as_str()))
-            .collect()
+        reached
     }
 
     /// The index in `map.mutants` of the map's mutant at `candidate`'s position, mapped
@@ -427,38 +329,7 @@ impl<'a> Selector<'a> {
                 cause: target.cause.clone(),
             }));
         }
-        Ok(match (&mutant.plan, mutant.selection) {
-            (MapPlan::Tests(tests), Some(selection)) => tests
-                .iter()
-                .enumerate()
-                .filter_map(|(position, &test)| {
-                    let item = reached.tests.get(&(selection, test))?;
-                    Some((item, position, test))
-                })
-                .min()
-                .map(|(item, _, test)| Reason::Test {
-                    test: test_name(&self.map.selections[selection].tests[test as usize]),
-                    item: item.clone(),
-                }),
-            (MapPlan::Tests(_), None) => None,
-            (MapPlan::All, selection) => {
-                let item = match selection {
-                    Some(selection) => reached.selections.get(&selection),
-                    None => reached.selections.values().min(),
-                };
-                item.map(|item| Reason::Unplanned { item: item.clone() })
-            }
-            // The map's mutant is at its base position, which is its position at the map.
-            (MapPlan::None, _) => reached
-                .bodies
-                .get(Utf8Path::new(&mutant.file))
-                .into_iter()
-                .flatten()
-                .filter(|(lines, _)| lines.contains(&mutant.span.start.line))
-                .map(|(_, item)| item)
-                .min()
-                .map(|item| Reason::Unreached { item: item.clone() }),
-        })
+        Ok(None)
     }
 }
 
@@ -474,18 +345,10 @@ fn of_target(test: &MapTest, package_dir: &Utf8Path, source: &Utf8Path) -> bool 
             .is_none_or(|test_source| Utf8Path::new(test_source) == source)
 }
 
-/// A map test's name as `<target>::<name>`, or its target for a binary run as a whole.
-fn test_name(test: &MapTest) -> String {
-    match &test.name {
-        Some(name) => format!("{}::{name}", test.target),
-        None => test.target.clone(),
-    }
-}
-
 #[cfg(test)]
 impl Selection {
-    /// Each candidate's reason as `in_diff`, `test <test> <item>` and so on, or one
-    /// `full <kind>` for a full selection.
+    /// Each candidate's reason as `in_diff`, `package <package> <cause kind>` and so on,
+    /// or one `full <kind>` for a full selection.
     pub(crate) fn rendered(&self) -> Vec<Option<String>> {
         match self {
             Selection::Full(input) => vec![Some(format!("full {}", input.kind()))],
@@ -514,7 +377,8 @@ mod test {
 
     use super::*;
     use crate::coverage_map::{
-        MapExtent, MapFunction, MapMutant, MapPlan, MapSelection, MapTest, MappedFile, line_hashes,
+        Isolated, MapExtent, MapFunction, MapMutant, MapPlan, MapSelection, MapTest, MappedFile,
+        line_hashes,
     };
     use crate::scope::rules;
     use crate::scope::test_util::{as_refs, diff_of, edited, tree};
@@ -621,29 +485,61 @@ mod test {
         )
     }
 
+    /// The soundness review of `04ee752`, F1. With `h`'s mutant applied, `t0` calls `g(0)`,
+    /// which no test ran at the map. The edit makes `g(0)` return 7, so `t0` passes and the
+    /// mutant is missed at the head. Coverage at the map gives `g` only `t1`, so a rule that
+    /// marks the tests that executed an edited function misses `h`'s mutant. Every change in
+    /// production code takes the package rule.
     #[test]
-    fn a_changed_function_selects_the_mutants_whose_plans_hold_a_test_that_executed_it() {
-        let head = AT_MAP.replace("n + 1", "n + 10");
+    fn a_body_edit_selects_a_mutant_whose_tests_never_executed_the_edited_function() {
+        let base = indoc! {"
+            pub fn g(x: u32) -> u32 {
+                x + 1
+            }
+            pub fn h(n: u32) -> u32 {
+                if n == 0 { 7 } else { g(n) }
+            }
+            #[cfg(test)]
+            mod tests {
+                use super::*;
+                #[test]
+                fn t0() { assert_eq!(h(0), 7); }
+                #[test]
+                fn t1() { assert_eq!(g(5), 6); }
+            }
+        "};
+        let h_mutant = "replace == with != in h";
+        let g_mutant = "replace + with - in g";
+        let map = map_of(
+            base,
+            &[
+                ("g", 1, 3, &[1]),
+                ("h", 4, 6, &[0]),
+                ("tests::t0", 11, 11, &[0]),
+                ("tests::t1", 13, 13, &[1]),
+            ],
+            &[(5, 10, h_mutant, &[0]), (2, 7, g_mutant, &[1])],
+        );
+        let head = edited(
+            base,
+            "    x + 1\n",
+            "    if x == 0 {\n        return 7;\n    }\n    x + 1\n",
+        );
         let selection = selected(
-            &at_map_mutants(),
-            &[("src/lib.rs", AT_MAP)],
+            &map,
+            &[("src/lib.rs", base)],
             &[("src/lib.rs", &head)],
             &Packages::default(),
-            &[A, B, C],
+            &[(8, 10, h_mutant), (5, 7, g_mutant)],
         );
-        assert_eq!(
-            selection.rendered(),
-            [
-                Some("in_diff".to_owned()),
-                Some("test p::tests::t0 src/lib.rs: a".to_owned()),
-                None,
-            ]
-        );
+        let package = Some("package . production".to_owned());
+        assert_eq!(selection.rendered(), [package.clone(), package]);
     }
 
     #[test]
     fn a_mutant_the_map_does_not_hold_runs_every_mutant() {
-        let head = AT_MAP.replace("n + 1", "n + 10");
+        // A test-only change reads each candidate's plan, so each is looked up in the map.
+        let head = AT_MAP.replace("assert_eq!(c(b(2)), 1);", "assert_eq!(c(b(3)), 3);");
         let selection = selected(
             &at_map_mutants(),
             &[("src/lib.rs", AT_MAP)],
@@ -652,83 +548,6 @@ mod test {
             &[A, B, (C.0, C.1, "replace - with / in c")],
         );
         assert_eq!(selection.full(), Some("mutant_not_in_map"));
-    }
-
-    #[test]
-    fn a_mark_no_test_executed_runs_full_only_in_an_incomplete_selection_and_selects_an_all_plan() {
-        let functions: &[(&str, usize, usize, &[u32])] = &[
-            ("a", 1, 3, &[0]),
-            ("b", 4, 6, &[0, 1]),
-            ("c", 7, 9, &[]),
-            ("tests::t0", 13, 14, &[0]),
-            ("tests::t1", 15, 16, &[1]),
-        ];
-        let mut map = map_of(
-            AT_MAP,
-            functions,
-            &[
-                (A.0, A.1, A.2, &[0]),
-                (B.0, B.1, B.2, &[0, 1]),
-                (C.0, C.1, C.2, &[]),
-            ],
-        );
-        map.mutants[1].plan = MapPlan::All;
-        // No test executed `c` at the map.
-        let head = AT_MAP.replace("n - 3", "n - 30");
-        let select = |map: &CoverageMap| {
-            selected(
-                map,
-                &[("src/lib.rs", AT_MAP)],
-                &[("src/lib.rs", &head)],
-                &Packages::default(),
-                &[A, B, C],
-            )
-        };
-        assert_eq!(
-            select(&map).rendered(),
-            [
-                None,
-                Some("unplanned src/lib.rs: c".to_owned()),
-                Some("in_diff".to_owned()),
-            ]
-        );
-        map.selections[0].complete = false;
-        assert_eq!(select(&map).full(), Some("unobserved_change"));
-        // In an incomplete selection, a mark that reaches `t0` also reaches `t1`, which left
-        // no profile, so `c`'s mutant, whose plan holds only `t1`, is selected.
-        let mut map = at_map_mutants();
-        map.selections[0].complete = false;
-        map.selections[0].tests[1].result = Isolated::NoProfile;
-        let head = AT_MAP.replace("n + 1", "n + 10");
-        let selection = selected(
-            &map,
-            &[("src/lib.rs", AT_MAP)],
-            &[("src/lib.rs", &head)],
-            &Packages::default(),
-            &[A, B, C],
-        );
-        assert_eq!(
-            selection.rendered(),
-            [
-                Some("in_diff".to_owned()),
-                Some("test p::tests::t0 src/lib.rs: a".to_owned()),
-                Some("test p::tests::t1 src/lib.rs: a".to_owned()),
-            ]
-        );
-        // A doctest of an incomplete selection may have executed it too.
-        map.selections[0].tests[1].result = Isolated::Passed;
-        map.selections[0].tests[1].target = "rustdoc".to_owned();
-        let selection = selected(
-            &map,
-            &[("src/lib.rs", AT_MAP)],
-            &[("src/lib.rs", &head)],
-            &Packages::default(),
-            &[C],
-        );
-        assert_eq!(
-            selection.rendered(),
-            [Some("test rustdoc::tests::t1 src/lib.rs: a".to_owned())]
-        );
     }
 
     /// Select among `candidates`, as (line, column, description) in `src/lib.rs` at the
@@ -759,7 +578,7 @@ mod test {
         let base_tree = tree(base);
         let head_tree = tree(head);
         let changes = diff_of(base, head);
-        let resolution = rules::resolve(&base_tree, &head_tree, &changes, packages);
+        let resolution = rules::resolve(&base_tree, &head_tree, &changes);
         let candidates = candidates
             .iter()
             .map(|(file, line, column, description)| Candidate {
@@ -892,7 +711,7 @@ mod test {
                 with_prelude("ext2"),
             ),
         ];
-        let package = Some("package . outside_body".to_owned());
+        let package = Some("package . production".to_owned());
         for (shape, base, head) in &shapes {
             let mut map = map_of(
                 &base[0].1,
@@ -988,7 +807,7 @@ mod test {
             );
             assert_eq!(
                 selection.rendered(),
-                [Some("package . outside_body".to_owned())],
+                [Some("package . production".to_owned())],
                 "{}",
                 candidate.2
             );
@@ -1087,7 +906,6 @@ mod test {
                 Utf8PathBuf::from("util"),
                 BTreeSet::from([Utf8PathBuf::new()]),
             )]),
-            ..Packages::default()
         };
         let files = |lib: &str, util: &str| {
             vec![
@@ -1110,54 +928,17 @@ mod test {
         // package it runs the root's mutants, and `u`'s, which a test of the root package
         // executed. `o`'s test is `other`'s.
         let impl_for_u8 = "pub trait Tag {}\nimpl Tag for u8 {}\n";
-        let root = Some("package . outside_body".to_owned());
+        let root = Some("package . production".to_owned());
         assert_eq!(
             select(&files(&format!("{AT_MAP}{impl_for_u8}"), util)),
             [root.clone(), root, None]
         );
         // In `util` it runs `util`'s mutants and those of the root package, which depends
         // on it.
-        let in_util = Some("package util outside_body".to_owned());
+        let in_util = Some("package util production".to_owned());
         assert_eq!(
             select(&files(AT_MAP, &format!("{util}{impl_for_u8}"))),
             [in_util.clone(), in_util, None]
-        );
-    }
-
-    #[test]
-    fn a_body_edit_of_a_function_the_map_holds_no_record_of_selects_its_package() {
-        let base = format!("{AT_MAP}pub mod extra;\n");
-        let extra = "pub fn e(n: u32) -> u32 {\n    n + 5\n}\n";
-        let mut map = map_of(
-            &base,
-            AT_MAP_FUNCTIONS,
-            &[
-                (A.0, A.1, A.2, &[0]),
-                (B.0, B.1, B.2, &[0, 1]),
-                (C.0, C.1, C.2, &[1]),
-            ],
-        );
-        // The map names `src/extra.rs`, and holds no function of it.
-        map.files.insert(
-            "src/extra.rs".to_owned(),
-            MappedFile {
-                lines: line_hashes(extra),
-            },
-        );
-        let selection = selected(
-            &map,
-            &[("src/lib.rs", &base), ("src/extra.rs", extra)],
-            &[
-                ("src/lib.rs", &base),
-                ("src/extra.rs", &edited(extra, "n + 5", "n + 6")),
-            ],
-            &Packages::default(),
-            &[A, B, C],
-        );
-        let package = Some("package . unknown_function".to_owned());
-        assert_eq!(
-            selection.rendered(),
-            [package.clone(), package.clone(), package]
         );
     }
 
@@ -1168,85 +949,61 @@ mod test {
                 let m = n - 1;
                 m - 1
             }
-            pub fn d(n: u32) -> u32 {
-                n
-            }
             #[cfg(test)]
             mod tests {
                 use super::*;
                 #[test]
                 fn t0() { assert_eq!(lead(3), 1); }
-                #[test]
-                fn t1() { assert_eq!(lead(d(2)), 0); }
             }
         "};
+        let it = "#[test]\nfn it() {\n    assert_eq!(p::lead(2), 0);\n}\n";
         let description = "replace - with + in lead";
-        let map = map_of(
+        let mut map = map_of(
             leads,
-            &[
-                ("lead", 1, 4, &[0, 1]),
-                ("d", 5, 7, &[1]),
-                ("tests::t0", 11, 12, &[0]),
-                ("tests::t1", 13, 14, &[1]),
+            &[("lead", 1, 4, &[0]), ("tests::t0", 9, 9, &[0])],
+            &[(2, 15, description, &[0]), (3, 7, description, &[0])],
+        );
+        // The second mutant's only test is `tests/it.rs`'s.
+        map.selections.push(MapSelection {
+            key: vec![
+                "cargo".to_owned(),
+                "test".to_owned(),
+                "--test=it".to_owned(),
             ],
-            &[(2, 15, description, &[0]), (3, 7, description, &[1])],
+            complete: true,
+            tests: vec![MapTest {
+                package_dir: Some(String::new()),
+                target: "it".to_owned(),
+                source: Some("tests/it.rs".to_owned()),
+                name: Some("it".to_owned()),
+                seconds: 0.1,
+                result: Isolated::Passed,
+            }],
+            functions: Vec::new(),
+        });
+        map.mutants[1].selection = Some(1);
+        map.files.insert(
+            "tests/it.rs".to_owned(),
+            MappedFile {
+                lines: line_hashes(it),
+            },
         );
         // A comment above both shifts them down a line, and marks nothing. The change to
-        // `d`'s body marks `t1`.
-        let head = format!("// a note\n{}", leads.replace("    n\n", "    n + 0\n"));
+        // `tests/it.rs` marks its own target only.
+        let head = format!("// a note\n{leads}");
         let selection = selected(
             &map,
-            &[("src/lib.rs", leads)],
-            &[("src/lib.rs", &head)],
+            &[("src/lib.rs", leads), ("tests/it.rs", it)],
+            &[
+                ("src/lib.rs", &head),
+                ("tests/it.rs", &edited(it, "lead(2), 0", "lead(3), 1")),
+            ],
             &Packages::default(),
             &[(3, 15, description), (4, 7, description)],
         );
         assert_eq!(
             selection.rendered(),
-            [None, Some("test p::tests::t1 src/lib.rs: d".to_owned())]
-        );
-    }
-
-    #[test]
-    fn a_none_plan_mutant_in_a_function_whose_body_changed_is_selected() {
-        let base = indoc! {"
-            pub fn c(n: u32) -> u32 {
-                let m = n + 1;
-                m - 3
-            }
-            #[cfg(test)]
-            mod tests {
-                #[test]
-                fn t0() { assert_eq!(super::c(4), 2); }
-            }
-        "};
-        // No test reached `c`'s last line at the map, or its mutant did not build.
-        let mut map = map_of(
-            base,
-            &[("c", 1, 4, &[0]), ("tests::t0", 7, 8, &[0])],
-            &[
-                (2, 15, "replace + with - in c", &[0]),
-                (3, 7, "replace - with + in c", &[]),
-            ],
-        );
-        map.mutants[1].plan = MapPlan::None;
-        let head = edited(base, "n + 1", "n + 2");
-        let selection = selected(
-            &map,
-            &[("src/lib.rs", base)],
-            &[("src/lib.rs", &head)],
-            &Packages::default(),
-            &[
-                (2, 15, "replace + with - in c"),
-                (3, 7, "replace - with + in c"),
-            ],
-        );
-        assert_eq!(
-            selection.rendered(),
-            [
-                Some("in_diff".to_owned()),
-                Some("unreached src/lib.rs: c".to_owned()),
-            ]
+            [None, Some("target . tests/it.rs test_only".to_owned())]
         );
     }
 
@@ -1272,8 +1029,8 @@ mod test {
 
     /// The adversarial review's HIGH 1 of `d013e25`. Between the map's tree and the
     /// branch's base, `g` came to call `W::len`. Read from the branch's base, `len`'s edit
-    /// reached no test. Read from the map's tree, `g`'s edit reaches `t1`. A diff from any
-    /// other base runs every mutant.
+    /// reached no test. Read from the map's tree, `g`'s edit is a production change, which
+    /// selects `g`'s mutant. A diff from any other base runs every mutant.
     #[test]
     fn the_diff_starts_at_the_map_s_tree_and_any_other_base_runs_every_mutant() {
         let at_map = indoc! {"
@@ -1317,7 +1074,7 @@ mod test {
         );
         assert_eq!(
             from_map.rendered(),
-            [Some("test p::tests::t1 src/lib.rs: g".to_owned())]
+            [Some("package . production".to_owned())]
         );
         let from_base = selected(
             &map,
@@ -1514,7 +1271,7 @@ mod test {
                 ("src/lib.rs", C.0, C.1, C.2),
             ],
         );
-        let util_rule = Some("package util outside_body".to_owned());
+        let util_rule = Some("package util production".to_owned());
         assert_eq!(selection.rendered(), [util_rule.clone(), util_rule, None]);
     }
 

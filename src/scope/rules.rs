@@ -1,39 +1,25 @@
 //! What each changed line of a diff marks.
 //!
-//! A line wholly inside the body of a production function marks that function. A line
-//! of test-only code marks each test target that compiles it. Any other line of a Rust
-//! file marks its package. A build input, or a file no crate root reaches, is an input
-//! no rule resolves (design, Part 2).
+//! A line of test-only code marks each test target that compiles it. Any other line of a
+//! Rust file that holds a token marks its package. A line that holds no token marks
+//! nothing. A build input, or a file no crate root reaches, is an input no rule resolves
+//! (design, Part 2).
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::ops::RangeInclusive;
+use std::collections::BTreeMap;
 
 use camino::{Utf8Path, Utf8PathBuf};
 
 use super::diff::{Changes, FileChange};
 use super::literals;
-use super::tree::{CrateRoot, FnItem, Place, Tree};
-use super::{Cause, FullInput, Packages};
+use super::tree::{CrateRoot, Place, Tree};
+use super::{Cause, FullInput};
 
 /// One thing a changed line marks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Mark {
-    /// A line wholly inside the body of the production function at `path` of `file`
-    /// changed. The tests that executed the function at the map are marked.
-    Body {
-        file: Utf8PathBuf,
-        path: String,
-        /// The function's lines at the base, which are its lines at the map, its
-        /// attributes and doc comments included.
-        lines: RangeInclusive<usize>,
-        /// The first changed line that marked it, for a cause that names it.
-        line: usize,
-        /// The function is test support (`FnItem::support`).
-        support: bool,
-    },
-    /// A change in production code of the package at `package_dir` that the body rule
-    /// does not hold. Every mutant of that package and of its dependents runs, and every
-    /// mutant a test of those packages executed at the map.
+    /// A change in production code of the package at `package_dir`. Every mutant of that
+    /// package and of its dependents runs, and every mutant a test of those packages
+    /// executed at the map.
     Package {
         package_dir: Utf8PathBuf,
         cause: Cause,
@@ -52,7 +38,7 @@ pub(crate) enum Mark {
 /// What a diff marks, or the input that makes every mutant run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Resolution {
-    /// Every mark: at most one per function, one per package and one per test target.
+    /// Every mark: one per package and one per test target.
     Marked(Vec<Mark>),
     /// An input no rule resolves, so every mutant runs.
     Unresolved(FullInput),
@@ -64,22 +50,9 @@ pub(crate) enum Resolution {
 /// inserted head line at the head. A build input, a file no crate root reaches, or a
 /// `.rs` patch with no hunks is an input no rule resolves, and the first one stops the
 /// resolution. A line that holds no token marks nothing. A line of test-only code marks
-/// each test target that compiles it. A line wholly inside the body of a production
-/// function that runs only when a test runs it marks that function. Any other line marks
-/// its package (design, Part 2).
-pub(crate) fn resolve(
-    base: &Tree,
-    head: &Tree,
-    changes: &Changes,
-    packages: &Packages,
-) -> Resolution {
-    let rules = Rules {
-        base,
-        head,
-        changes,
-        packages,
-        macros: base.macro_names() | head.macro_names(),
-    };
+/// each test target that compiles it. Any other line marks its package (design, Part 2).
+pub(crate) fn resolve(base: &Tree, head: &Tree, changes: &Changes) -> Resolution {
+    let rules = Rules { base, head };
     let mut marks = Marks::default();
     match changes
         .files
@@ -91,19 +64,6 @@ pub(crate) fn resolve(
     }
 }
 
-/// Whether the map's verdict on tests run at once holds for this change: every mark is a
-/// body edit of production code that is not test support. A change to a test, to a test
-/// helper, or outside a body may change what the tests share, and the map's run never ran
-/// that alongside its copies.
-pub(crate) fn verdict_holds(resolution: &Resolution) -> bool {
-    match resolution {
-        Resolution::Marked(marks) => marks
-            .iter()
-            .all(|mark| matches!(mark, Mark::Body { support: false, .. })),
-        Resolution::Unresolved(_) => false,
-    }
-}
-
 /// The side of the diff a changed line is read on.
 #[derive(Debug, Clone, Copy)]
 enum Side {
@@ -111,14 +71,10 @@ enum Side {
     Head,
 }
 
-/// What a resolution reads: both trees, the diff, the packages, and the names a
-/// `macro_rules!` of either tree defines.
+/// What a resolution reads: both trees.
 struct Rules<'t> {
     base: &'t Tree,
     head: &'t Tree,
-    changes: &'t Changes,
-    packages: &'t Packages,
-    macros: BTreeSet<String>,
 }
 
 impl Rules<'_> {
@@ -219,7 +175,7 @@ impl Rules<'_> {
         marks: &mut Marks,
     ) -> Result<(), FullInput> {
         let tree = self.tree(side);
-        let Some(place) = tree.place(file, line, &self.macros) else {
+        let Some(place) = tree.place(file, line) else {
             return Err(FullInput::UnreachedFile {
                 file: file.to_string(),
             });
@@ -236,98 +192,25 @@ impl Rules<'_> {
                     });
                 }
             }
-            Place::InBodyItem => marks.packages(&roots, || Cause::ItemInBody {
+            Place::Production => marks.packages(&roots, || Cause::Production {
                 file: file_name(),
                 line,
             }),
-            Place::OutsideBody => marks.packages(&roots, || Cause::OutsideBody {
-                file: file_name(),
-                line,
-            }),
-            Place::Body(function) => self.body(side, file, line, function, &roots, marks),
         }
         Ok(())
     }
-
-    /// Mark what a line wholly inside the body of `function` reaches: the base function,
-    /// or the package rule for code that runs when a crate builds, or for a head function
-    /// that maps to no base function.
-    fn body(
-        &self,
-        side: Side,
-        file: &Utf8Path,
-        line: usize,
-        function: &FnItem,
-        roots: &[&CrateRoot],
-        marks: &mut Marks,
-    ) {
-        let compile_time = function.const_fn
-            || roots.iter().any(|root| {
-                root.build_script || self.packages.compile_time.contains(&root.package_dir)
-            });
-        if compile_time {
-            marks.packages(roots, || Cause::CompileTime {
-                file: file.to_string(),
-                line,
-            });
-            return;
-        }
-        let at_base = match side {
-            Side::Base => Some(function),
-            Side::Head => self.base_function(file, function),
-        };
-        match at_base {
-            Some(function) => marks.body(function, line),
-            None => marks.packages(roots, || Cause::UnknownFunction {
-                file: file.to_string(),
-                line,
-                item: format!("{file}: {}", function.path),
-            }),
-        }
-    }
-
-    /// The base function of the head function `function` of `file`: the one with its
-    /// path whose body opens on the base line of the head line that opens its body.
-    fn base_function(&self, file: &Utf8Path, function: &FnItem) -> Option<&FnItem> {
-        let brace = function.body.as_ref()?.start() - 1;
-        let base_brace = self.changes.base_line(file, brace)?;
-        self.base.functions_in(file).find(|base| {
-            base.path == function.path
-                && base.body.as_ref().map(|body| *body.start()) == Some(base_brace + 1)
-        })
-    }
 }
 
-/// The marks found so far: one per function, one per package and one per test target,
-/// each as its first changed line made it.
+/// The marks found so far: one per package and one per test target, each as its first
+/// changed line made it.
 #[derive(Debug, Default)]
 struct Marks {
-    /// By file, path and lines at the base: two functions with one path in one file are
-    /// two marks.
-    bodies: BTreeMap<(Utf8PathBuf, String, usize, usize), Mark>,
     packages: BTreeMap<Utf8PathBuf, Mark>,
     /// By package directory and crate root.
     targets: BTreeMap<(Utf8PathBuf, Utf8PathBuf), Mark>,
 }
 
 impl Marks {
-    /// Mark the base function `function` from `line`.
-    fn body(&mut self, function: &FnItem, line: usize) {
-        let key = (
-            function.file.clone(),
-            function.path.clone(),
-            *function.lines.start(),
-            *function.lines.end(),
-        );
-        self.bodies.entry(key).or_insert_with(|| Mark::Body {
-            file: function.file.clone(),
-            path: function.path.clone(),
-            lines: function.lines.clone(),
-            line,
-            support: function.support,
-        });
-    }
-
     /// Mark the package of each of `roots`, with `cause`.
     fn packages(&mut self, roots: &[&CrateRoot], cause: impl Fn() -> Cause) {
         for root in roots {
@@ -357,9 +240,8 @@ impl Marks {
     }
 
     fn into_vec(self) -> Vec<Mark> {
-        self.bodies
+        self.packages
             .into_values()
-            .chain(self.packages.into_values())
             .chain(self.targets.into_values())
             .collect()
     }
@@ -367,16 +249,15 @@ impl Marks {
 
 #[cfg(test)]
 impl Mark {
-    /// The mark as `body <file>: <path>`, `package <dir> <cause kind>` or
-    /// `target <dir> <source> <cause kind>`, with `.` for the root package.
+    /// The mark as `package <dir> <cause kind>` or `target <dir> <source> <cause kind>`,
+    /// with `.` for the root package.
     fn rendered(&self) -> String {
         match self {
-            Mark::Body { file, path, .. } => format!("body {file}: {path}"),
             Mark::Package { package_dir, cause } => {
                 format!(
                     "package {} {}",
                     super::display_dir(package_dir),
-                    cause.kind()
+                    super::test_util::kind_of(cause)
                 )
             }
             Mark::Target {
@@ -386,7 +267,7 @@ impl Mark {
             } => format!(
                 "target {} {source} {}",
                 super::display_dir(package_dir),
-                cause.kind()
+                super::test_util::kind_of(cause)
             ),
         }
     }
@@ -394,11 +275,12 @@ impl Mark {
 
 #[cfg(test)]
 impl Resolution {
-    /// Each mark, rendered, or none when an input is unresolved.
-    pub(crate) fn marked(&self) -> BTreeSet<String> {
+    /// Each mark, rendered, or the one string `full <kind>` when an input is unresolved,
+    /// so that an expected empty set fails on it.
+    fn marked(&self) -> std::collections::BTreeSet<String> {
         match self {
             Resolution::Marked(marks) => marks.iter().map(Mark::rendered).collect(),
-            Resolution::Unresolved(_) => BTreeSet::new(),
+            Resolution::Unresolved(input) => [format!("full {}", input.kind())].into(),
         }
     }
 }
@@ -407,24 +289,22 @@ impl Resolution {
 mod test {
     use std::collections::BTreeSet;
 
-    use camino::Utf8PathBuf;
     use indoc::indoc;
 
     use super::*;
     use crate::scope::test_util::{as_refs, diff_of, edited, set, tree};
 
     /// The marks of the change from the files `base` to the files `head`, rendered.
-    fn marked(
-        base: &[(&str, &str)],
-        head: &[(&str, &str)],
-        packages: &Packages,
-    ) -> BTreeSet<String> {
-        resolve(&tree(base), &tree(head), &diff_of(base, head), packages).marked()
+    fn marked(base: &[(&str, &str)], head: &[(&str, &str)]) -> BTreeSet<String> {
+        resolve(&tree(base), &tree(head), &diff_of(base, head)).marked()
     }
 
+    /// Each changed line marks its package, or the test targets that compile it, or
+    /// nothing when it holds no token. A doc comment holds a token.
     #[test]
-    fn a_changed_line_marks_its_function_its_package_or_its_test_targets() {
+    fn a_changed_line_marks_its_package_or_its_test_targets() {
         let lib = indoc! {"
+            //! Rows.
             macro_rules! twice {
                 ($e:expr) => {
                     $e * 2
@@ -438,6 +318,7 @@ mod test {
                 n + 3
             }
             // a note
+            /// Two.
             pub fn h() -> u32 {
                 2
             }
@@ -460,48 +341,34 @@ mod test {
             ("tests/b.rs", b),
             ("tests/common/mod.rs", common),
         ];
-        let rows: [(&str, &str, &str, &[&str]); 11] = [
-            (
-                "src/lib.rs",
-                "let m = n + 1;",
-                "let m = n + 2;",
-                &["body src/lib.rs: f"],
-            ),
+        let production: &[&str] = &["package . production"];
+        let rows: [(&str, &str, &str, &[&str]); 14] = [
+            // Any production line that holds a token, in a body or not.
+            ("src/lib.rs", "let m = n + 1;", "let m = n + 2;", production),
             // A deleted line is read at the base, and an inserted one at the head.
-            (
-                "src/lib.rs",
-                "    let m = n + 1;\n",
-                "",
-                &["body src/lib.rs: f"],
-            ),
+            ("src/lib.rs", "    let m = n + 1;\n", "", production),
             (
                 "src/lib.rs",
                 "    let m = n + 1;\n",
                 "    let m = n + 1;\n    let _ = m;\n",
-                &["body src/lib.rs: f"],
+                production,
             ),
-            (
-                "src/lib.rs",
-                "twice!(m)",
-                "twice!(m + 0)",
-                &["package . item_in_body"],
-            ),
-            // Code that runs when a crate builds is not run by a test coverage sees.
-            ("src/lib.rs", "n + 3", "n + 4", &["package . compile_time"]),
-            ("build.rs", "= 1", "= 2", &["package . compile_time"]),
+            ("src/lib.rs", "twice!(m)", "twice!(m + 0)", production),
+            ("src/lib.rs", "$e * 2", "$e * 3", production),
+            ("src/lib.rs", "n + 3", "n + 4", production),
+            ("build.rs", "= 1", "= 2", production),
             (
                 "src/lib.rs",
                 "pub fn h() -> u32 {",
                 "pub fn h() -> u64 {",
-                &["package . outside_body"],
+                production,
             ),
-            (
-                "src/lib.rs",
-                "$e * 2",
-                "$e * 3",
-                &["package . outside_body"],
-            ),
+            // A doc comment is an attribute, which a doctest or a macro can read.
+            ("src/lib.rs", "/// Two.", "/// Two, always.", production),
+            ("src/lib.rs", "//! Rows.", "//! The rows.", production),
+            // A comment holds no token, edited or reflowed.
             ("src/lib.rs", "// a note", "// another note", &[]),
+            ("src/lib.rs", "// a note", "// a\n// note", &[]),
             // Test-only code marks each test target that compiles it.
             (
                 "src/lib.rs",
@@ -529,7 +396,7 @@ mod test {
                 (path, text)
             });
             assert_eq!(
-                marked(&base, &as_refs(&head), &Packages::default()),
+                marked(&base, &as_refs(&head)),
                 expected
                     .iter()
                     .map(|m| (*m).to_owned())
@@ -537,16 +404,6 @@ mod test {
                 "{file}: {from}"
             );
         }
-        // A package whose code runs when another package builds.
-        let compile_time = Packages {
-            compile_time: BTreeSet::from([Utf8PathBuf::new()]),
-            ..Packages::default()
-        };
-        let head = [("src/lib.rs", edited(lib, "n + 1", "n + 2"))];
-        assert_eq!(
-            marked(&base[..1], &as_refs(&head), &compile_time),
-            set(["package . compile_time"])
-        );
         // A renamed file runs the packages of both its paths. Without that, a rename that
         // only inserts lines would lose the old test target's kills.
         let renamed = indoc! {"
@@ -565,7 +422,6 @@ mod test {
             &tree(&[("src/lib.rs", lib), ("tests/old.rs", old)]),
             &tree(&[("src/lib.rs", lib), ("tests/new.rs", new)]),
             &Changes::parse(renamed).unwrap(),
-            &Packages::default(),
         );
         assert_eq!(resolution.marked(), set(["package . renamed_file"]));
     }
@@ -586,87 +442,8 @@ mod test {
         let changed = edited(generated, "1", "2");
         let head = [base[0], ("src/generated.rs", changed.as_str()), base[2]];
         assert_eq!(
-            marked(&base, &head, &Packages::default()),
-            set(["body src/generated.rs: g", "package checker included_file"])
+            marked(&base, &head),
+            set(["package . production", "package checker included_file"])
         );
-    }
-
-    /// Two functions with one path in one file, such as `cfg` twins, are two functions at
-    /// the map. An inserted line marks the one whose body holds it.
-    #[test]
-    fn an_inserted_line_marks_its_own_function_of_two_with_one_path() {
-        let lib = indoc! {"
-            #[cfg(unix)]
-            pub fn p() -> u32 {
-                1
-            }
-            #[cfg(not(unix))]
-            pub fn p() -> u32 {
-                2
-            }
-        "};
-        let base = [("src/lib.rs", lib)];
-        let head = edited(lib, "    2\n", "    let _ = 0;\n    2\n");
-        let head = [("src/lib.rs", head.as_str())];
-        let Resolution::Marked(marks) = resolve(
-            &tree(&base),
-            &tree(&head),
-            &diff_of(&base, &head),
-            &Packages::default(),
-        ) else {
-            panic!("the change is unresolved");
-        };
-        let bodies = marks
-            .iter()
-            .map(|mark| match mark {
-                Mark::Body { path, lines, .. } => (path.as_str(), lines.clone()),
-                other => panic!("{other:?}"),
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(bodies, [("p", 5..=8)]);
-    }
-
-    #[test]
-    fn the_map_s_concurrency_verdict_holds_only_for_edits_inside_production_function_bodies() {
-        let lib = indoc! {r#"
-            pub fn a() -> u32 {
-                11
-            }
-            #[cfg(any(test, feature = "testing"))]
-            pub mod testing {
-                pub fn seed() -> u32 {
-                    3
-                }
-            }
-            #[cfg(test)]
-            mod tests {
-                #[test]
-                fn t() {
-                    assert_eq!(super::a(), 11);
-                }
-            }
-        "#};
-        let holds = |from: &str, to: &str| {
-            let base = [("src/lib.rs", lib)];
-            let head = [("src/lib.rs", edited(lib, from, to))];
-            let head = as_refs(&head);
-            verdict_holds(&resolve(
-                &tree(&base),
-                &tree(&head),
-                &diff_of(&base, &head),
-                &Packages::default(),
-            ))
-        };
-        assert!(holds("    11\n", "    12\n"));
-        // A shared helper under `cfg(any(test, …))` is production code to the selection,
-        // and test support to the verdict.
-        assert!(!holds("        3\n", "        4\n"));
-        // A test added or changed may interfere with its copies.
-        assert!(!holds(
-            "    #[test]\n    fn t() {",
-            "    #[test]\n    fn t2() {}\n    #[test]\n    fn t() {"
-        ));
-        assert!(!holds("super::a(), 11", "super::a(), 12"));
-        assert!(!holds("pub fn a() -> u32 {", "pub fn a() -> u64 {"));
     }
 }
