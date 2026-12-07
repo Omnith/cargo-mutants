@@ -168,10 +168,6 @@ pub(crate) fn mutant_seconds(
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::float_cmp,
-    reason = "expected values are sums and halvings of the inputs, computed exactly"
-)]
 mod test {
     use super::*;
 

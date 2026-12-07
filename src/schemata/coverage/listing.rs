@@ -34,6 +34,6 @@ mod test {
                Doc-tests foo
         "};
         assert_eq!(listed_tests(output), ["tests::a", "tests::b"]);
-        assert!(listed_tests("").is_empty());
+        assert_eq!(listed_tests(""), [] as [String; 0]);
     }
 }

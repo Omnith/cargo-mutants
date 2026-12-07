@@ -34,6 +34,7 @@
   - [Jobserver](jobserver.md)
   - [Sharding](shards.md)
   - [Testing code changed in a diff](in-diff.md)
+  - [Scoping a diff with a coverage map](coverage-scope.md)
   - [Mutant schemata](schemata.md)
 - [Integrations](integrations.md)
 - [Continuous integration](ci.md)

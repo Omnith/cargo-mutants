@@ -724,7 +724,10 @@ mod test {
                 .collect_vec(),
             ["src/main.rs: replace + with * in f"]
         );
-        assert!(embedding.take_proven_unviable().is_empty());
+        assert_eq!(
+            embedding.take_proven_unviable(),
+            [] as [(Mutant, Vec<Blame>); 0]
+        );
     }
 
     #[test]

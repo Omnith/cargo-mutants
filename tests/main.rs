@@ -4210,7 +4210,7 @@ fn schemata_outcomes_match_classic_in_schemata_tree_with_dropped_mutants_recorde
         assert_eq!(probes[0]["jobs"], 1);
         assert!(probes.iter().any(|p| p["jobs"] == report["test_jobs"]));
     } else {
-        assert!(probes.is_empty());
+        assert_eq!(probes.as_slice(), [] as [serde_json::Value; 0]);
         assert_eq!(report["test_jobs"], 1);
     }
     let embedded_genres = report["embedded_by_genre"]
@@ -4523,7 +4523,7 @@ fn schemata_tests_compile_time_code_classically_in_schemata_compile_time_depende
         assert_eq!(reason, expected, "{name}");
     }
     let tests = schemata_mutant_tests(&report);
-    assert!(!tests.is_empty());
+    assert_ne!(tests, [] as [(String, String, bool); 0]);
     assert!(
         tests.iter().all(|(name, _, _)| name.starts_with("app/")),
         "{tests:?}"
@@ -4614,11 +4614,11 @@ fn schemata_embeds_files_named_in_source_and_retests_their_missed_mutants_in_sch
     let tests = schemata_mutant_tests(&report);
     let (read, unread): (Vec<_>, Vec<_>) =
         tests.iter().partition(|(name, _, _)| in_read_file(name));
-    assert!(!read.is_empty());
+    assert_ne!(read, [] as [&(String, String, bool); 0]);
     for (name, summary, _) in &read {
         assert_eq!(summary, "CaughtMutant", "{name}");
     }
-    assert!(!unread.is_empty());
+    assert_ne!(unread, [] as [&(String, String, bool); 0]);
     for (name, summary, _) in &unread {
         assert_eq!(function(name), "double", "{name}");
         assert_eq!(summary, "MissedMutant", "{name}");
@@ -4662,7 +4662,7 @@ fn schemata_leaves_files_tests_read_out_of_the_schema_when_its_baseline_fails_in
         json!(["cargo-mutants-testdata-schemata-root-golden"])
     );
     let tests = schemata_mutant_tests(&report);
-    assert!(!tests.is_empty());
+    assert_ne!(tests, [] as [(String, String, bool); 0]);
     for (name, _, _) in &tests {
         assert!(name.starts_with("module_golden/src/lib.rs:"), "{name}");
     }
@@ -4897,6 +4897,845 @@ fn mutants_by_plan(report: &serde_json::Value) -> std::collections::BTreeMap<Str
         .into_group_map()
         .into_iter()
         .collect()
+}
+
+/// Arguments of every `coverage_scope_` run: every package's tests for each mutant, in a
+/// fixed order, with no timing table.
+const COVERAGE_SCOPE_ARGS: &[&str] = &["--test-workspace=true", "--no-shuffle", "--no-times"];
+
+/// Run every mutant of the copy `tree` with coverage, and move the map it writes out of
+/// the output directory that the next run replaces. Returns the map's path.
+fn coverage_scope_base_map(tree: &Path, extra_args: &[&str]) -> std::path::PathBuf {
+    run()
+        .args(["mutants", "--test-selection=coverage", "-d"])
+        .arg(tree)
+        .args(COVERAGE_SCOPE_ARGS)
+        .args(extra_args)
+        .timeout(std::time::Duration::from_secs(600))
+        .assert()
+        .code(predicate::in_iter([0, 2, 3]));
+    let kept = tree.join("coverage-base.json");
+    rename(tree.join("mutants.out/coverage.json"), &kept).unwrap();
+    kept
+}
+
+/// A JSON file, parsed.
+fn coverage_scope_json(path: &Path) -> serde_json::Value {
+    serde_json::from_str(&read_to_string(path).unwrap()).unwrap()
+}
+
+/// The `schemata.json` of the last run in the copy `tree`.
+fn coverage_scope_report(tree: &Path) -> serde_json::Value {
+    coverage_scope_json(&tree.join("mutants.out/schemata.json"))
+}
+
+/// The names of the tests of a map's selection `index`, in index order.
+fn coverage_scope_test_names(map: &serde_json::Value, index: usize) -> Vec<String> {
+    map["selections"][index]["tests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap_or("").to_owned())
+        .collect()
+}
+
+/// The sorted names of the tests that a list of indexes into `names` picks.
+fn coverage_scope_named(indexes: &serde_json::Value, names: &[String]) -> Vec<String> {
+    indexes
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| names[usize::try_from(i.as_u64().unwrap()).unwrap()].clone())
+        .sorted()
+        .collect()
+}
+
+#[test]
+fn coverage_scope_map_records_each_test_that_executes_a_function_in_test_selection_coverage_tree() {
+    if !llvm_tools_available(
+        "coverage_scope_map_records_each_test_that_executes_a_function_in_test_selection_coverage_tree",
+    ) {
+        return;
+    }
+    let tmp = copy_of_testdata("test_selection_coverage");
+    let map = coverage_scope_json(&coverage_scope_base_map(tmp.path(), &[]));
+    assert_eq!(map["version"], 1);
+    let commit = &map["cargo_mutants_commit"];
+    assert!(
+        commit.is_null() || commit.as_str().unwrap().len() == 40,
+        "{commit}"
+    );
+    assert!(map["machine"]["logical_cpus"].as_u64().unwrap() >= 1);
+    let lib = read_to_string(tmp.path().join("src/lib.rs")).unwrap();
+    assert_eq!(
+        map["files"]["src/lib.rs"]["lines"]
+            .as_array()
+            .unwrap()
+            .len(),
+        lib.lines().count()
+    );
+    let names = coverage_scope_test_names(&map, 0);
+    let tests_of = |path: &str| {
+        let functions = map["selections"][0]["functions"].as_array().unwrap();
+        let records = functions.iter().filter(|f| f["path"] == path).collect_vec();
+        assert!(!records.is_empty(), "{path} in {functions:#?}");
+        records
+            .iter()
+            .flat_map(|f| coverage_scope_named(&f["tests"], &names))
+            .sorted()
+            .dedup()
+            .collect_vec()
+    };
+    assert_eq!(
+        tests_of("src/lib.rs: add"),
+        ["test::add_slowly", "test::add_small_numbers"]
+    );
+    assert_eq!(tests_of("src/lib.rs: untested"), Vec::<String>::new());
+    let add_mutants = map["mutants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["description"].as_str().unwrap().contains("add"))
+        .collect_vec();
+    assert_ne!(add_mutants, [] as [&serde_json::Value; 0]);
+    for mutant in add_mutants {
+        assert_eq!(
+            coverage_scope_named(&mutant["plan"]["tests"], &names),
+            ["test::add_slowly", "test::add_small_numbers"],
+            "{mutant:#}"
+        );
+    }
+}
+
+#[test]
+fn coverage_scope_map_is_not_written_without_coverage_in_test_selection_coverage_tree() {
+    let tmp = copy_of_testdata("test_selection_coverage");
+    run()
+        .args(["mutants", "--test-selection=all", "--no-shuffle", "-d"])
+        .arg(tmp.path())
+        .timeout(std::time::Duration::from_secs(600))
+        .assert()
+        .code(predicate::in_iter([0, 2]));
+    assert!(tmp.path().join("mutants.out/outcomes.json").is_file());
+    assert!(!tmp.path().join("mutants.out/coverage.json").exists());
+}
+
+#[test]
+fn coverage_scope_map_is_not_written_by_a_run_scoped_to_a_diff_in_test_selection_coverage_tree() {
+    if !llvm_tools_available(
+        "coverage_scope_map_is_not_written_by_a_run_scoped_to_a_diff_in_test_selection_coverage_tree",
+    ) {
+        return;
+    }
+    let tmp = copy_of_testdata("test_selection_coverage");
+    let lib = tmp.path().join("src/lib.rs");
+    let before = read_to_string(&lib).unwrap();
+    let after = before.replacen("a + b", "b + a", 1);
+    assert_ne!(after, before);
+    write(&lib, &after).unwrap();
+    let diff = tmp.path().join("branch.diff");
+    let unified = TextDiff::from_lines(&before, &after)
+        .unified_diff()
+        .header("a/src/lib.rs", "b/src/lib.rs")
+        .to_string();
+    write(&diff, unified).unwrap();
+    run()
+        .args(["mutants", "--test-selection=coverage", "--in-diff"])
+        .arg(&diff)
+        .arg("-d")
+        .arg(tmp.path())
+        .args(COVERAGE_SCOPE_ARGS)
+        .timeout(std::time::Duration::from_secs(600))
+        .assert()
+        .code(predicate::in_iter([0, 2, 3]));
+    // Coverage was collected, so only the scoping keeps the map out.
+    let report = coverage_scope_json(&tmp.path().join("mutants.out/schemata.json"));
+    assert!(
+        report["test_selection"]["collection"].is_object(),
+        "{report:#}"
+    );
+    assert!(!tmp.path().join("mutants.out/coverage.json").exists());
+}
+
+#[test]
+fn coverage_scope_map_gives_each_caught_fallback_mutant_its_first_failing_test_in_schemata_tree() {
+    if !llvm_tools_available(
+        "coverage_scope_map_gives_each_caught_fallback_mutant_its_first_failing_test_in_schemata_tree",
+    ) {
+        return;
+    }
+    let tmp = copy_of_testdata("schemata");
+    let map = coverage_scope_json(&coverage_scope_base_map(tmp.path(), &[]));
+    let out = tmp.path().join("mutants.out");
+    let report = coverage_scope_json(&out.join("schemata.json"));
+    let fallback: HashSet<&str> = report["fallback_mutants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["name"].as_str().unwrap())
+        .collect();
+    let outcomes = coverage_scope_json(&out.join("outcomes.json"));
+    let caught_fallback = outcomes["outcomes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|o| o["summary"] == "CaughtMutant")
+        .filter(|o| {
+            o["scenario"]["Mutant"]["name"]
+                .as_str()
+                .is_some_and(|name| fallback.contains(name))
+        })
+        .collect_vec();
+    assert!(!caught_fallback.is_empty(), "{report:#}");
+    for outcome in caught_fallback {
+        let name = outcome["scenario"]["Mutant"]["name"].as_str().unwrap();
+        let mutant = map["mutants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| {
+                let start = &m["span"]["start"];
+                format!(
+                    "{}:{}:{}: {}",
+                    m["file"].as_str().unwrap(),
+                    start["line"],
+                    start["column"],
+                    m["description"].as_str().unwrap()
+                ) == name
+            })
+            .unwrap_or_else(|| panic!("{name} in the map"));
+        let selection = usize::try_from(mutant["selection"].as_u64().unwrap()).unwrap();
+        let plan = coverage_scope_named(
+            &mutant["plan"]["tests"],
+            &coverage_scope_test_names(&map, selection),
+        );
+        assert_eq!(plan.len(), 1, "{mutant:#}");
+        // The first failure libtest printed. The stop message is not used: a test process
+        // can exit before the watch reads its log, and then there is none.
+        let log = read_to_string(out.join(outcome["log_path"].as_str().unwrap())).unwrap();
+        let first_failed = log
+            .lines()
+            .find_map(|line| line.strip_prefix("test ")?.strip_suffix(" ... FAILED"))
+            .unwrap_or_else(|| panic!("{name}: no failed test in\n{log}"));
+        assert_eq!(first_failed, plan[0], "{name}");
+    }
+}
+
+#[test]
+fn coverage_scope_map_adds_a_confirm_path_killer_to_the_plan_in_test_selection_coverage_killed_child_tree()
+ {
+    if !llvm_tools_available(
+        "coverage_scope_map_adds_a_confirm_path_killer_to_the_plan_in_test_selection_coverage_killed_child_tree",
+    ) {
+        return;
+    }
+    let tmp = copy_of_testdata("test_selection_coverage_killed_child");
+    let map = coverage_scope_json(&coverage_scope_base_map(tmp.path(), &[]));
+    let triple = map["mutants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["description"].as_str().unwrap().contains("triple"))
+        .collect_vec();
+    assert!(!triple.is_empty(), "{map:#}");
+    for mutant in triple {
+        // No profile shows `triple` running, since the killed server writes none. The
+        // integration test caught each mutant when the full suite confirmed it.
+        let selection = usize::try_from(mutant["selection"].as_u64().unwrap()).unwrap();
+        let plan = coverage_scope_named(
+            &mutant["plan"]["tests"],
+            &coverage_scope_test_names(&map, selection),
+        );
+        assert_eq!(plan, ["server_prints_six_then_is_killed"], "{mutant:#}");
+        // Coverage did not link the killer to the mutant, so the selection is incomplete.
+        assert_eq!(map["selections"][selection]["complete"], false, "{map:#}");
+    }
+}
+
+#[test]
+fn coverage_scope_map_names_no_files_when_a_reached_file_does_not_parse_in_test_selection_coverage_tree()
+ {
+    if !llvm_tools_available(
+        "coverage_scope_map_names_no_files_when_a_reached_file_does_not_parse_in_test_selection_coverage_tree",
+    ) {
+        return;
+    }
+    let tmp = copy_of_testdata("test_selection_coverage");
+    // The mutation visitor skips a `cfg(test)` module and `rustc` never loads a module
+    // whose `cfg` is false, so the run builds and tests. The map's tree ignores `cfg`, so
+    // it reaches the file, which `syn` can't parse.
+    let lib = tmp.path().join("src/lib.rs");
+    let text = read_to_string(&lib).unwrap();
+    write(
+        &lib,
+        format!("{text}\n#[cfg(test)]\n#[cfg(any())]\nmod broken;\n"),
+    )
+    .unwrap();
+    write(tmp.path().join("src/broken.rs"), "fn {\n").unwrap();
+    let map = coverage_scope_json(&coverage_scope_base_map(tmp.path(), &[]));
+    // A reader then finds every changed line new since the map, and runs every mutant.
+    assert_eq!(map["files"], json!({}), "{map:#}");
+    let functions = map["selections"][0]["functions"].as_array().unwrap();
+    assert_ne!(functions, &Vec::<serde_json::Value>::new(), "{map:#}");
+    for function in functions {
+        assert_eq!(function["path"], serde_json::Value::Null, "{function:#}");
+    }
+}
+
+/// Apply `edits`, each `from` replaced once by `to`, to `file` of the copy `tree`, and
+/// return the unified diff of the whole change to that file.
+fn coverage_scope_edit(tree: &Path, file: &str, edits: &[(&str, &str)]) -> String {
+    let path = tree.join(file);
+    let before = read_to_string(&path).unwrap();
+    let mut after = before.clone();
+    for (from, to) in edits {
+        assert_eq!(after.matches(from).count(), 1, "{from:?} once in {file}");
+        after = after.replacen(from, to, 1);
+    }
+    write(&path, &after).unwrap();
+    TextDiff::from_lines(&before, &after)
+        .unified_diff()
+        .header(&format!("a/{file}"), &format!("b/{file}"))
+        .to_string()
+}
+
+/// Write `diffs` to one diff file beside the copy `tree`'s packages, and return its path.
+fn coverage_scope_diff(tree: &Path, diffs: &[String]) -> std::path::PathBuf {
+    let path = tree.join("branch.diff");
+    write(&path, diffs.concat()).unwrap();
+    path
+}
+
+/// `cargo mutants` on the copy `tree`, scoped by `diff` against `map`.
+fn coverage_scope_run(tree: &Path, diff: &Path, map: &Path) -> assert_cmd::Command {
+    let mut command = run();
+    command
+        .args(["mutants", "-d"])
+        .arg(tree)
+        .args(COVERAGE_SCOPE_ARGS)
+        .arg("--in-diff")
+        .arg(diff)
+        .arg("--base-coverage")
+        .arg(map)
+        .timeout(std::time::Duration::from_secs(600));
+    command
+}
+
+#[test]
+fn coverage_scope_map_links_a_killer_that_ran_where_coverage_could_not_see_to_its_function_in_schemata_env_cleared_tree()
+ {
+    if !llvm_tools_available(
+        "coverage_scope_map_links_a_killer_that_ran_where_coverage_could_not_see_to_its_function_in_schemata_env_cleared_tree",
+    ) {
+        return;
+    }
+    let tmp = copy_of_testdata("schemata_env_cleared");
+    let map = coverage_scope_json(&coverage_scope_base_map(tmp.path(), &[]));
+    // `greeting` runs only in a child whose environment the test clears, so no profile
+    // shows the CLI test executing it. Its kill joins the test to `greeting`'s record, so
+    // a body edit of `greeting` marks the test.
+    let linked = map["selections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .flat_map(|(index, selection)| {
+            let names = coverage_scope_test_names(&map, index);
+            selection["functions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|f| f["path"] == "src/main.rs: greeting")
+                .flat_map(|f| coverage_scope_named(&f["tests"], &names))
+                .collect_vec()
+        })
+        .collect_vec();
+    assert!(
+        linked
+            .iter()
+            .any(|name| name.contains("greets_with_cleared_environment")),
+        "{map:#}"
+    );
+}
+
+#[test]
+fn base_coverage_requires_in_diff() {
+    let tmp = copy_of_testdata("small_well_tested");
+    run()
+        .args([
+            "mutants",
+            "--list",
+            "--base-coverage",
+            "coverage.json",
+            "-d",
+        ])
+        .arg(tmp.path())
+        .assert()
+        .failure()
+        .stderr(contains("--in-diff"));
+}
+
+#[test]
+fn base_coverage_refuses_a_map_with_no_version_in_small_well_tested_tree() {
+    let tmp = copy_of_testdata("small_well_tested");
+    let map = tmp.path().join("coverage-base.json");
+    write(&map, r#"{"cargo_mutants_version": "27.1.0"}"#).unwrap();
+    let diff = tmp.path().join("branch.diff");
+    write(&diff, "").unwrap();
+    run()
+        .args(["mutants", "--list", "-d"])
+        .arg(tmp.path())
+        .arg("--in-diff")
+        .arg(&diff)
+        .arg("--base-coverage")
+        .arg(&map)
+        .assert()
+        .code(1)
+        .stderr(contains("coverage map has no numeric version"));
+}
+
+#[test]
+fn base_coverage_refuses_test_selection_all() {
+    let tmp = copy_of_testdata("small_well_tested");
+    run()
+        .args([
+            "mutants",
+            "--list",
+            "--test-selection=all",
+            "--in-diff",
+            "branch.diff",
+        ])
+        .args(["--base-coverage", "coverage.json", "-d"])
+        .arg(tmp.path())
+        .assert()
+        .failure()
+        .stderr(contains("--test-selection"));
+}
+
+#[test]
+fn coverage_scope_list_runs_a_proc_macro_s_package_and_its_dependents_in_schemata_compile_time_dependency_tree()
+ {
+    if !llvm_tools_available(
+        "coverage_scope_list_runs_a_proc_macro_s_package_and_its_dependents_in_schemata_compile_time_dependency_tree",
+    ) {
+        return;
+    }
+    let tmp = copy_of_testdata("schemata_compile_time_dependency");
+    let map = coverage_scope_base_map(tmp.path(), &[]);
+    // `macros` is a proc-macro package. A change to its code runs its package and every
+    // package that depends on it.
+    let diff = coverage_scope_diff(
+        tmp.path(),
+        &[coverage_scope_edit(
+            tmp.path(),
+            "macros/src/lib.rs",
+            &[("words::greeting())", "words::greeting().to_owned())")],
+        )],
+    );
+    let output = coverage_scope_run(tmp.path(), &diff, &map)
+        .args(["--list", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let listed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let listed = listed.as_array().unwrap();
+    assert_ne!(*listed, [] as [serde_json::Value; 0]);
+    // The proc-macro's body runs when its dependents build, so its package and every
+    // package that depends on it run.
+    let packaged = listed
+        .iter()
+        .filter(|m| m["selection_reason"]["kind"] == "package")
+        .collect_vec();
+    assert_ne!(packaged, [] as [&serde_json::Value; 0], "{listed:#?}");
+    for mutant in packaged {
+        let reason = &mutant["selection_reason"];
+        assert_eq!(reason["package"], "macros", "{mutant:#}");
+        assert_eq!(reason["cause"]["kind"], "production", "{mutant:#}");
+    }
+    assert!(
+        listed
+            .iter()
+            .all(|m| ["package", "in_diff"]
+                .contains(&m["selection_reason"]["kind"].as_str().unwrap())),
+        "{listed:#?}"
+    );
+}
+
+#[test]
+fn coverage_scope_list_runs_a_changed_package_its_dependents_and_what_their_tests_executed_in_coverage_scope_tree()
+ {
+    if !llvm_tools_available(
+        "coverage_scope_list_runs_a_changed_package_its_dependents_and_what_their_tests_executed_in_coverage_scope_tree",
+    ) {
+        return;
+    }
+    let tmp = copy_of_testdata("coverage_scope");
+    let map = coverage_scope_base_map(tmp.path(), &[]);
+    // List the selection of one edit to `file`, then put the file back, so that the next
+    // diff starts at the map's tree too.
+    let listed = |file: &str, from: &str, to: &str| {
+        let diff = coverage_scope_diff(
+            tmp.path(),
+            &[coverage_scope_edit(tmp.path(), file, &[(from, to)])],
+        );
+        let output = coverage_scope_run(tmp.path(), &diff, &map)
+            .args(["--list", "--json"])
+            .output()
+            .unwrap();
+        coverage_scope_edit(tmp.path(), file, &[(to, from)]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let listed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        listed.as_array().unwrap().clone()
+    };
+    let reasons = |listed: &[serde_json::Value], file: &str| {
+        listed
+            .iter()
+            .filter(|m| m["file"] == file)
+            .map(|m| m["selection_reason"].clone())
+            .collect_vec()
+    };
+    // An edit inside `util`'s `rate` runs `util` and `app`, which depends on it, though no
+    // test that executed `rate` executed `kind`.
+    let in_util = listed("util/src/lib.rs", "n * 2", "2 * n");
+    let kinds = reasons(&in_util, "app/src/kinds.rs");
+    assert_ne!(kinds, [] as [serde_json::Value; 0], "{in_util:#?}");
+    for reason in kinds {
+        assert_eq!(reason["kind"], "package", "{reason:#}");
+        assert_eq!(reason["package"], "util", "{reason:#}");
+        assert_eq!(reason["cause"]["kind"], "production", "{reason:#}");
+    }
+    // An edit in `app` runs `app`, and `util`'s `rate`, which `app`'s test of `total`
+    // executed, though `util` depends on nothing.
+    let in_app = listed("app/src/pack.rs", "kind(n) + 10", "10 + kind(n)");
+    let rate = reasons(&in_app, "util/src/lib.rs");
+    assert_ne!(rate, [] as [serde_json::Value; 0], "{in_app:#?}");
+    for reason in rate {
+        assert_eq!(reason["kind"], "package", "{reason:#}");
+        assert_eq!(reason["package"], "app", "{reason:#}");
+    }
+}
+
+#[test]
+fn coverage_scope_run_reports_a_survivor_when_a_test_drops_its_call_and_assertion_in_coverage_scope_tree()
+ {
+    if !llvm_tools_available(
+        "coverage_scope_run_reports_a_survivor_when_a_test_drops_its_call_and_assertion_in_coverage_scope_tree",
+    ) {
+        return;
+    }
+    let tmp = copy_of_testdata("coverage_scope");
+    let map = coverage_scope_base_map(tmp.path(), &[]);
+    // At the head the test no longer executes `add`, so only coverage from the map
+    // links them.
+    let diff = coverage_scope_diff(
+        tmp.path(),
+        &[coverage_scope_edit(
+            tmp.path(),
+            "app/src/lib.rs",
+            &[("assert_eq!(add(2, 3), 5);", "")],
+        )],
+    );
+    coverage_scope_run(tmp.path(), &diff, &map).assert().code(2);
+    let out = tmp.path().join("mutants.out");
+    let missed = read_to_string(out.join("missed.txt")).unwrap();
+    assert!(
+        missed.lines().any(|line| line.contains(" in add")),
+        "{missed}"
+    );
+    let report = coverage_scope_json(&out.join("schemata.json"));
+    assert_eq!(report["scope"]["mode"], "scoped", "{report:#}");
+    // No test executes `add` at the head, so no test process runs the schema's code and
+    // every mutant falls back to the classic way. Each record holds its reason.
+    let records = report["mutant_tests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(report["fallback_mutants"].as_array().unwrap())
+        .collect_vec();
+    assert_ne!(records, [] as [&serde_json::Value; 0], "{report:#}");
+    for record in records {
+        assert!(record["selection_reason"]["kind"].is_string(), "{record:#}");
+    }
+}
+
+#[test]
+fn coverage_scope_run_records_why_a_mutant_run_the_classic_way_was_selected_in_coverage_scope_tree()
+{
+    if !llvm_tools_available(
+        "coverage_scope_run_records_why_a_mutant_run_the_classic_way_was_selected_in_coverage_scope_tree",
+    ) {
+        return;
+    }
+    let tmp = copy_of_testdata("coverage_scope");
+    let map = coverage_scope_base_map(tmp.path(), &[]);
+    // `LIMIT`'s mutants, on line 7, each take their own build. The diff changes `app`'s
+    // production code, so they run by the package rule.
+    let diff = coverage_scope_diff(
+        tmp.path(),
+        &[coverage_scope_edit(
+            tmp.path(),
+            "app/src/lib.rs",
+            &[("n < LIMIT", "LIMIT > n")],
+        )],
+    );
+    coverage_scope_run(tmp.path(), &diff, &map).assert().code(0);
+    let report = coverage_scope_report(tmp.path());
+    // `under_limit`'s own mutants are on the changed line, and embedded.
+    assert!(
+        report["mutant_tests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["selection_reason"]["kind"] == "in_diff"),
+        "{report:#}"
+    );
+    let limits = report["fallback_mutants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["name"].as_str().unwrap().starts_with("app/src/lib.rs:7:"))
+        .collect_vec();
+    assert_ne!(limits, [] as [&serde_json::Value; 0], "{report:#}");
+    for mutant in limits {
+        let reason = &mutant["selection_reason"];
+        assert_eq!(reason["kind"], "package", "{mutant:#}");
+        assert_eq!(reason["package"], "app", "{mutant:#}");
+        assert_eq!(reason["cause"]["file"], "app/src/lib.rs", "{mutant:#}");
+    }
+}
+
+#[test]
+fn coverage_scope_run_baselines_only_plan_tests_and_times_out_on_the_larger_baseline_in_coverage_scope_tree()
+ {
+    if !llvm_tools_available(
+        "coverage_scope_run_baselines_only_plan_tests_and_times_out_on_the_larger_baseline_in_coverage_scope_tree",
+    ) {
+        return;
+    }
+    let tmp = copy_of_testdata("coverage_scope");
+    let map = coverage_scope_base_map(tmp.path(), &[]);
+    let mut base = coverage_scope_json(&map);
+    let all_tests: usize = base["selections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["tests"].as_array().unwrap().len())
+        .sum();
+    base["baseline_test_seconds"] = json!(100.0);
+    write(&map, base.to_string()).unwrap();
+    let diff = coverage_scope_diff(
+        tmp.path(),
+        &[coverage_scope_edit(
+            tmp.path(),
+            "app/src/pack.rs",
+            &[("kind(n) + 10", "10 + kind(n)")],
+        )],
+    );
+    coverage_scope_run(tmp.path(), &diff, &map)
+        .arg("--timeout-multiplier=2")
+        .assert()
+        .code(0);
+    let report = coverage_scope_report(tmp.path());
+    let narrowed = report["scope"]["front_half"]["baseline_tests"]
+        .as_u64()
+        .unwrap();
+    assert!(
+        narrowed >= 1 && usize::try_from(narrowed).unwrap() < all_tests,
+        "{narrowed} of {all_tests}"
+    );
+    // The multiplier is 2, so the map's 100 s baseline gives at least 200 s.
+    assert!(
+        report["test_timeout_seconds"].as_f64().unwrap() >= 200.0,
+        "{report:#}"
+    );
+}
+
+#[test]
+fn coverage_scope_run_refuses_when_a_killer_outside_the_narrowed_baseline_fails_unmutated_in_coverage_scope_tree()
+ {
+    if !llvm_tools_available(
+        "coverage_scope_run_refuses_when_a_killer_outside_the_narrowed_baseline_fails_unmutated_in_coverage_scope_tree",
+    ) {
+        return;
+    }
+    let tmp = copy_of_testdata("coverage_scope");
+    let map = coverage_scope_base_map(tmp.path(), &[]);
+    // `LIMIT`'s mutants are on the changed line, so they have no plan and run the whole
+    // suite. `breaks_when_asked` is in no plan, so only the lazy baseline can find it
+    // failing with no mutant active.
+    let diff = coverage_scope_diff(
+        tmp.path(),
+        &[coverage_scope_edit(
+            tmp.path(),
+            "app/src/lib.rs",
+            &[("= 5 + 5;", "= 6 + 4;")],
+        )],
+    );
+    coverage_scope_run(tmp.path(), &diff, &map)
+        .env("COVERAGE_SCOPE_BREAK", "1")
+        .assert()
+        .code(4)
+        .stderr(contains("breaks_when_asked"));
+    coverage_scope_run(tmp.path(), &diff, &map).assert().code(0);
+}
+
+#[test]
+fn coverage_scope_run_proves_each_killer_s_command_once_in_coverage_scope_tree() {
+    if !llvm_tools_available(
+        "coverage_scope_run_proves_each_killer_s_command_once_in_coverage_scope_tree",
+    ) {
+        return;
+    }
+    let tmp = copy_of_testdata("coverage_scope");
+    let map = coverage_scope_base_map(tmp.path(), &[]);
+    // `add`'s mutants are on the changed line, so the map gives them no plan, and their
+    // kills rest on the whole unit-test binary. The package rule selects the rest of `app`
+    // and `util`, whose kills rest on their plan tests' commands. Several kills rest on
+    // each command, and each command is proven once.
+    let diff = coverage_scope_diff(
+        tmp.path(),
+        &[coverage_scope_edit(
+            tmp.path(),
+            "app/src/lib.rs",
+            &[("a + b", "b + a")],
+        )],
+    );
+    coverage_scope_run(tmp.path(), &diff, &map).assert().code(0);
+    let report = coverage_scope_report(tmp.path());
+    assert_eq!(report["test_exec"], "direct", "{report:#}");
+    let caught = report["mutant_tests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| t["summary"] == "CaughtMutant")
+        .count();
+    assert!(caught > 1, "{report:#}");
+    let log = read_to_string(tmp.path().join("mutants.out/debug.log")).unwrap();
+    let proven = log
+        .lines()
+        .filter_map(|line| line.split_once("scope.lazy_baseline.done command="))
+        .map(|(_, rest)| rest.split_once(" passed=").unwrap().0)
+        .collect_vec();
+    assert_ne!(proven, [] as [&str; 0], "{log}");
+    assert!(proven.iter().all_unique(), "{proven:#?}");
+    assert_eq!(
+        report["scope"]["front_half"]["lazy_baselines"],
+        proven.len(),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn coverage_scope_run_retests_missed_mutants_classically_when_an_env_cleared_executable_appears_in_schemata_env_cleared_tree()
+ {
+    if !llvm_tools_available(
+        "coverage_scope_run_retests_missed_mutants_classically_when_an_env_cleared_executable_appears_in_schemata_env_cleared_tree",
+    ) {
+        return;
+    }
+    let tmp = copy_of_testdata("schemata_env_cleared");
+    let map = coverage_scope_base_map(tmp.path(), &[]);
+    let mut base = coverage_scope_json(&map);
+    let executables = base["env_cleared_executables"].as_array().unwrap();
+    assert!(!executables.is_empty(), "{base:#}");
+    assert!(
+        executables
+            .iter()
+            .all(|exe| Path::new(exe.as_str().unwrap()).is_relative()),
+        "{base:#}"
+    );
+    // A map that doesn't know the executable, so it first appears among the mutants. No
+    // mutant's plan names a test either, as when coverage could not link the killer, so
+    // the narrowed baseline runs no test and the sandbox check is skipped. `-j1` runs no
+    // jobs probe, which would run the CLI test with no mutant active.
+    base["env_cleared_executables"] = json!([]);
+    for mutant in base["mutants"].as_array_mut().unwrap() {
+        mutant["plan"] = json!({"tests": []});
+    }
+    write(&map, base.to_string()).unwrap();
+    let diff = coverage_scope_diff(
+        tmp.path(),
+        &[coverage_scope_edit(
+            tmp.path(),
+            "src/main.rs",
+            &[(
+                "format!(\"Hello, {name}!\")",
+                "format!(\"Hello, {}!\", name)",
+            )],
+        )],
+    );
+    coverage_scope_run(tmp.path(), &diff, &map)
+        .arg("-j1")
+        .assert()
+        .code(0);
+    let report = coverage_scope_report(tmp.path());
+    assert!(
+        report["fallback_mutants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["reason"] == "environment_cleared_during_mutants"),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn coverage_scope_run_collects_coverage_for_the_tests_the_map_does_not_list_in_coverage_scope_tree()
+{
+    if !llvm_tools_available(
+        "coverage_scope_run_collects_coverage_for_the_tests_the_map_does_not_list_in_coverage_scope_tree",
+    ) {
+        return;
+    }
+    let tmp = copy_of_testdata("coverage_scope");
+    let map = coverage_scope_base_map(tmp.path(), &[]);
+    // A new function, which only a new test covers.
+    let diff = coverage_scope_diff(
+        tmp.path(),
+        &[coverage_scope_edit(
+            tmp.path(),
+            "app/src/lib.rs",
+            // No line endings in the search strings: Windows CI checks testdata out with CRLF.
+            &[
+                (
+                    "/// Calls into another package.",
+                    "/// Subtracts `b` from `a`.\npub fn sub(a: u32, b: u32) -> u32 {\n    a - b\n}\n\n/// Calls into another package.",
+                ),
+                (
+                    "use super::*;",
+                    "use super::*;\n\n    #[test]\n    fn sub_small_numbers() {\n        assert_eq!(sub(5, 3), 2);\n    }",
+                ),
+            ],
+        )],
+    );
+    coverage_scope_run(tmp.path(), &diff, &map).assert().code(0);
+    let report = coverage_scope_report(tmp.path());
+    // The new test is the only one the map does not list.
+    assert_eq!(
+        report["test_selection"]["collection"]["tests"], 1,
+        "{report:#}"
+    );
+    let sub_mutants = report["mutant_tests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| t["name"].as_str().unwrap().contains("sub"))
+        .collect_vec();
+    assert_ne!(sub_mutants, [] as [&serde_json::Value; 0], "{report:#}");
+    for test in sub_mutants {
+        // The map holds no plan for them, so the new test's coverage is their whole plan,
+        // and it catches each.
+        assert_eq!(test["selection"]["selected_tests"], 1, "{test:#}");
+        assert_eq!(test["summary"], "CaughtMutant", "{test:#}");
+    }
 }
 
 #[test]
@@ -5334,7 +6173,10 @@ fn schemata_outcomes_match_classic_in_small_well_tested_tree_when_test_runner_hi
     );
     // No test process recorded that it saw the mutant id, so every mutant is tested
     // the classic way.
-    assert!(report["mutant_tests"].as_array().unwrap().is_empty());
+    assert_eq!(
+        report["mutant_tests"].as_array().unwrap().as_slice(),
+        [] as [serde_json::Value; 0]
+    );
     assert_eq!(
         report["fallback_by_reason"],
         serde_json::json!({"markers_not_recorded": report["mutants"]})

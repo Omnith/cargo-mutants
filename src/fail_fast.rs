@@ -29,6 +29,8 @@ use tracing::debug;
 
 use crate::mutant::Mutant;
 use crate::options::{Options, TestTool};
+use crate::outcome::FailedTest;
+use crate::schemata::coverage::binary_target;
 use crate::{Args, Result};
 
 /// The tests whose failure stops a mutant's tests, learned from the baseline's log.
@@ -38,13 +40,7 @@ use crate::{Args, Result};
 /// all the tests, or if no test results are found in the log, as when libtest is
 /// asked for its terse format.
 fn known_tests(options: &Options, baseline_log: &str) -> Option<KnownTests> {
-    if !options.stop_tests_on_failure
-        || options.test_tool() == TestTool::Nextest
-        || options
-            .additional_cargo_test_args
-            .iter()
-            .any(|arg| arg == "--no-fail-fast")
-    {
+    if !stops_on_failure(options) {
         return None;
     }
     let known_tests = KnownTests::from_log(baseline_log);
@@ -57,6 +53,16 @@ fn known_tests(options: &Options, baseline_log: &str) -> Option<KnownTests> {
     } else {
         Some(known_tests)
     }
+}
+
+/// False if the options turn stopping off, use nextest, or pass `--no-fail-fast`.
+fn stops_on_failure(options: &Options) -> bool {
+    options.stop_tests_on_failure
+        && options.test_tool() != TestTool::Nextest
+        && !options
+            .additional_cargo_test_args
+            .iter()
+            .any(|arg| arg == "--no-fail-fast")
 }
 
 /// The tests whose failure stops a mutant's tests, for each package selection whose
@@ -81,6 +87,26 @@ impl KnownTestsBySelection {
             Some(known_tests) => self.by_argv.insert(cargo_test_argv, known_tests),
             None => self.by_argv.remove(&cargo_test_argv),
         };
+    }
+
+    /// Add `names`, tests known to pass from elsewhere, to the known tests of the
+    /// selection tested by `cargo_test_argv`, unless tests shouldn't be stopped.
+    pub fn add_names(
+        &mut self,
+        options: &Options,
+        cargo_test_argv: Vec<String>,
+        names: impl IntoIterator<Item = String>,
+    ) {
+        if !stops_on_failure(options) {
+            return;
+        }
+        let known = self
+            .by_argv
+            .entry(cargo_test_argv)
+            .or_insert_with(|| KnownTests {
+                names: HashSet::new(),
+            });
+        known.names.extend(names);
     }
 
     /// The known tests of the selection tested by `cargo_test_argv`, if any.
@@ -111,6 +137,64 @@ impl KnownTests {
     pub fn failed_test<'l>(&self, line: &'l str) -> Option<&'l str> {
         result_line(line, "FAILED").filter(|name| self.names.contains(*name))
     }
+}
+
+/// The test that failed first in `log`, the output of a test phase.
+///
+/// It is `stopped`, the test whose failure stopped the tests, if one did. Otherwise it
+/// is the first failure of a test in `known_tests`, or of any test if none are known.
+/// Its binary is `program`, when the caller ran one binary, or else the one cargo said
+/// it was running then. Without a binary there is no failed test to name.
+pub(crate) fn failed_test(
+    log: &str,
+    stopped: Option<&str>,
+    known_tests: Option<&KnownTests>,
+    program: Option<&str>,
+) -> Option<FailedTest> {
+    let (name, running) = first_failed_test(log, |name| match (stopped, known_tests) {
+        (Some(stopped), _) => name == stopped,
+        (None, Some(known)) => known.names.contains(name),
+        (None, None) => true,
+    })?;
+    let program = program.map(str::to_owned).or(running)?;
+    Some(FailedTest {
+        target: binary_target(&program).to_owned(),
+        source: None,
+        name: name.to_owned(),
+    })
+}
+
+/// The first test libtest reported failing in the `cargo test` output `log` that
+/// `counts` accepts, and the test binary cargo said it was running then, if it did.
+fn first_failed_test(log: &str, counts: impl Fn(&str) -> bool) -> Option<(&str, Option<String>)> {
+    let mut running = None;
+    for line in log.lines() {
+        if let Some(program) = crate::schemata::replay::running_program(line) {
+            running = Some(program);
+        } else if let Some(name) = result_line(line, "FAILED").filter(|name| counts(name)) {
+            return Some((name, running));
+        }
+    }
+    None
+}
+
+/// The tests that libtest reported as passing in the `cargo test` output `log`, each by
+/// the program cargo said it was running then, that binary's target, and the test's name.
+pub(crate) fn passed_tests_by_binary(log: &str) -> Vec<(String, String, String)> {
+    let mut running = None;
+    let mut passed = Vec::new();
+    for line in log.lines() {
+        if let Some(program) = crate::schemata::replay::running_program(line) {
+            running = Some(program);
+        } else if let (Some(name), Some(program)) = (result_line(line, "ok"), &running) {
+            passed.push((
+                program.clone(),
+                binary_target(program).to_owned(),
+                name.to_owned(),
+            ));
+        }
+    }
+    passed
 }
 
 /// The number of tests that libtest reported as passing in `log`.
@@ -199,6 +283,67 @@ const NOT_REPEATED: &[&str] = &[
     "version",
 ];
 
+/// One argument given on the command line, read back from the parsed matches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GivenArgument {
+    /// Its clap id in [`Args`], such as `in_diff`.
+    pub id: String,
+    /// Its long name, without the dashes, if it has one.
+    pub long: Option<String>,
+    /// True for an option that takes values, false for a flag.
+    pub takes_values: bool,
+    /// True for the arguments given after `--`, which go to `cargo test`.
+    pub after_dashes: bool,
+    /// Its values as given, in order. Empty for a flag.
+    pub values: Vec<String>,
+}
+
+impl GivenArgument {
+    /// `values` written as this option, one form for every spelling: `--long=value` for
+    /// each value, or `--long` for a flag. `None` for an argument with no long name or
+    /// one given after `--`.
+    pub fn written(&self, values: &[String]) -> Option<Vec<String>> {
+        if self.after_dashes {
+            return None;
+        }
+        let long = self.long.as_deref()?;
+        Some(if self.takes_values {
+            values
+                .iter()
+                .map(|value| format!("--{long}={value}"))
+                .collect()
+        } else {
+            vec![format!("--{long}")]
+        })
+    }
+}
+
+/// The arguments given on the command line in `matches`, the `mutants` subcommand's
+/// matches, in the order [`Args`] declares them. An argument set only by a default or
+/// an environment variable is not among them.
+pub(crate) fn given_arguments(matches: &ArgMatches) -> Vec<GivenArgument> {
+    Args::command()
+        .get_arguments()
+        .filter(|arg| matches.value_source(arg.get_id().as_str()) == Some(ValueSource::CommandLine))
+        .map(|arg| {
+            let id = arg.get_id().as_str();
+            GivenArgument {
+                id: id.to_owned(),
+                long: arg.get_long().map(str::to_owned),
+                takes_values: arg.get_action().takes_values(),
+                after_dashes: arg.is_last_set(),
+                values: matches
+                    .get_raw_occurrences(id)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|value| value.to_string_lossy().into_owned())
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
 /// Name of the directory, within the run's `mutants.out`, in which reruns write their
 /// own `mutants.out`.
 const RERUN_OUTPUT_DIR: &str = "rerun";
@@ -227,33 +372,19 @@ impl Rerun {
             output: Some(run_output.join(RERUN_OUTPUT_DIR)),
             ..Rerun::default()
         };
-        for arg in Args::command().get_arguments() {
-            let id = arg.get_id().as_str();
-            if NOT_REPEATED.contains(&id)
-                || matches.value_source(id) != Some(ValueSource::CommandLine)
-            {
+        for arg in given_arguments(matches) {
+            if NOT_REPEATED.contains(&arg.id.as_str()) {
                 continue;
             }
-            let values = matches
-                .get_raw_occurrences(id)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .map(|value| value.to_string_lossy().into_owned());
-            if arg.is_last_set() {
-                rerun.cargo_test_args.extend(values);
-                continue;
-            }
-            let Some(long) = arg.get_long() else {
-                debug!(id, "Not repeating an option without a long name in reruns");
-                continue;
-            };
-            if arg.get_action().takes_values() {
-                rerun
-                    .options
-                    .extend(values.map(|value| format!("--{long}={value}")));
+            if arg.after_dashes {
+                rerun.cargo_test_args.extend(arg.values);
+            } else if let Some(words) = arg.written(&arg.values) {
+                rerun.options.extend(words);
             } else {
-                rerun.options.push(format!("--{long}"));
+                debug!(
+                    id = arg.id,
+                    "Not repeating an option without a long name in reruns"
+                );
             }
         }
         rerun
@@ -362,6 +493,29 @@ mod test {
 
     fn known() -> KnownTests {
         KnownTests::from_log(BASELINE_LOG)
+    }
+
+    #[test]
+    fn passed_tests_by_binary_names_each_passing_test_with_its_program_and_target() {
+        let log = indoc! {"
+            test before::any_program ... ok
+                 Running `/ws/target/debug/deps/foo-0123`
+            running 2 tests
+            test a::passes ... ok
+            test a::fails ... FAILED
+                 Running `/ws/target/debug/deps/foo-4567`
+            running 1 test
+            test a::passes ... ok
+        "};
+        let passed =
+            |program: &str, name: &str| (program.to_owned(), "foo".to_owned(), name.to_owned());
+        assert_eq!(
+            passed_tests_by_binary(log),
+            [
+                passed("/ws/target/debug/deps/foo-0123", "a::passes"),
+                passed("/ws/target/debug/deps/foo-4567", "a::passes"),
+            ]
+        );
     }
 
     fn options(args: &[&str]) -> Options {

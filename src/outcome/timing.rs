@@ -265,6 +265,8 @@ mod test {
                     duration: secs(duration),
                     process_status,
                     argv: Vec::new(),
+                    failed_test: None,
+                    failed_command: None,
                 })
                 .collect(),
         }
