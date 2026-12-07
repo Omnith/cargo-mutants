@@ -1387,8 +1387,7 @@ them:
 
 **Option 1, because its argument is the partition itself.** Option 2s can be argued without a
 list, so it is not ruled out. It is a new rule with its own code, a doc-text test and an
-attribute walk, for a gain no one has measured. Open question 22 holds it, with the measurement
-that would bring it in.
+attribute walk, for a gain no one has measured. Kane closed it on 2026-12-07 (Open question 22).
 
 **A changed line can move later lines.** A comment line added or removed shifts every later line
 of its file. A mutant's position maps through the diff, so selection is not affected. A reader of a
@@ -2014,9 +2013,9 @@ each a change outside a function body, so the package rule takes them.
    re-entry criteria. **The decision of 2026-12-07 changes the table.** It removes three rows: a
    dependency's macro that emits an item past a body, a body edit that changes a hidden return
    type, and a body edit that makes the tests interfere. It narrows the line-position row to
-   token-free lines. It adds one row Kane has not accepted: a test that shares state with a test of
-   another binary through the file system, a port or a process, which the target rule does not
-   re-run. **Recommendation:** accept it, with hermetic tests as the consumer's gate. Owner: Kane.
+   token-free lines. It adds one row: a test that shares state with a test of another binary
+   through the file system, a port or a process, which the target rule does not re-run. **Kane
+   accepted the new table on 2026-12-07**, with hermetic tests as the consumer's gate.
 12. **Narrowing or a split of `backend-core`. Answered by Kane on 2026-12-04:** build no
    production-side narrowing. The rule runs `core` full on all 20 of rbp's last 20 code merges, and
    the narrowing bought 2 or 3 of them at the cost of six HIGH holes (Approach, Decision,
@@ -2112,9 +2111,11 @@ each a change outside a function body, so the package rule takes them.
    not selected. If it was caught at C, its killers are unchanged, so it stays caught. If it was
    missed at C and the edited test now kills it, the run keeps the miss from C. That fails closed:
    a stale miss, never a false pass. The shared-state exception is Part 2's new residual row. Read
-   from the rules, not run. **Recommendation:** accept the stale miss. A later item can collect
-   the coverage of a changed test in step (c) and add the mutants it now executes, at the cost of
-   running each changed test once more. Owner: Kane.
+   from the rules, not run. **Answered by Kane on 2026-12-07:** accepted as a known limitation.
+   It fails closed: the stale miss is reported, and a miss sends the user to a full run. Re-entry
+   criterion: plan Task 37's measurement on rbp shows the case is frequent. Then a later item
+   collects the coverage of a changed test in step (c) and adds the mutants it now executes, at
+   the cost of running each changed test once more.
 21. **What the fork needs for sharding.** Kane chose sharding as the main efficiency fix on
    2026-12-07. rbp designs it in its own item, `mutants-sharding`. Questions for the fork, not
    designed here: whether shards can share one build of the tree, and whether `--shard` works with
@@ -2126,9 +2127,8 @@ each a change outside a function body, so the package rule takes them.
    neither side's doc text holds a code block, needs no list. Measured 30 shows doc comments are in
    72 of rbp's 84 comment-only file changes, but not how many of those 2s would clear. A doc line
    on a field of a derived type, or on any item with an attribute, stays with its item's rule
-   under 2s. **Recommendation:** measure 2s's share on rbp's merges from
-   the diffs alone, as Measured 25 did, and build it only if it clears a material share of the 72.
-   Owner: Kane.
+   under 2s. **Answered by Kane on 2026-12-07:** option 1. Only a `//` or `/* */` comment is no
+   change. A doc comment takes its item's rule. Option 2s is closed, and is not built.
 23. **A doctest's name holds its line.** rustdoc names a doctest by its file and line, such as
    `src/lib.rs - f (line 12)`. A token-free line added above it renames it, and selects nothing. A
    mutant whose plan at C names that doctest, from a confirm-path kill, would then run a plan test
@@ -2143,8 +2143,9 @@ each a change outside a function body, so the package rule takes them.
    stays open there. Without `--locked`, `cargo metadata` would write the user's `Cargo.lock`.
    **The option:** read the graph in the scratch copy the run already builds in, where a written
    lockfile harms nothing. It costs one more `cargo metadata` in the copy, and resolution there may
-   need the network. **Recommendation:** accept the fallback. rbp commits its lockfile, and `cargo
-   build` writes one in any tree it builds. Owner: Kane.
+   need the network. **Answered by Kane on 2026-12-07:** when the graph cannot be read, a scoped
+   run goes in full (`dependency_graph`). That is the fallback this part already has. rbp commits
+   its lockfile, and `cargo build` writes one in any tree it builds.
 
 ## Dependencies
 
