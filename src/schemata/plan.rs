@@ -81,6 +81,10 @@ pub(crate) enum FallbackReason {
     /// because a test cleared the environment or it ran at build time, so that
     /// can't be trusted.
     EnvironmentCleared,
+    /// The mutant deletes a struct field and was missed. In the schema the original arm
+    /// can fix a type that the deletion leaves to inference, so the schema can build a
+    /// mutant that doesn't build the classic way: it's tested again that way.
+    StructFieldMissedRetest,
     /// No test process recorded that it ran schema code seeing the mutant id, so
     /// it's not known that tests see the id, as they might not when run in a sandbox.
     MarkersNotRecorded,

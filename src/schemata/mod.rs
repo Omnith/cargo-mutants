@@ -977,6 +977,9 @@ pub(crate) fn test_mutants(
     // every mutant, so a caught mutant was caught by its behavior, as it would be the
     // classic way; but the classic way the mutated text is read, which might make
     // tests fail, so a missed mutant is tested again that way.
+    // A missed mutant that deletes a struct field is tested again that way too: the
+    // schema's original arm can fix a type the deletion leaves to inference, so the
+    // schema can build a mutant that the classic way can't.
     let mut work = embedding
         .embedded()
         .map(|(id, mutant)| {
@@ -986,10 +989,16 @@ pub(crate) fn test_mutants(
                 .iter()
                 .position(|k| *k == key)
                 .expect("mutant's selection was built");
-            let classic_if_missed = packages
+            let classic_if_missed = if packages
                 .read_files
                 .contains(&mutant.source_file.tree_relative_path.to_slash_path())
-                .then_some(FallbackReason::SourceReadByTestsMissedRetest);
+            {
+                Some(FallbackReason::SourceReadByTestsMissedRetest)
+            } else if mutant.genre == Genre::StructField {
+                Some(FallbackReason::StructFieldMissedRetest)
+            } else {
+                None
+            };
             Work {
                 id,
                 mutant: mutant.clone(),
@@ -1004,7 +1013,7 @@ pub(crate) fn test_mutants(
         .collect_vec();
     report.source_read_mutants = work
         .iter()
-        .filter(|w| w.classic_if_missed.is_some())
+        .filter(|w| w.classic_if_missed == Some(FallbackReason::SourceReadByTestsMissedRetest))
         .count();
     if report.source_read_mutants > 0 {
         debug!(

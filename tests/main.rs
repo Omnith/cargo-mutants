@@ -4109,6 +4109,20 @@ fn assert_schemata_outcomes_match_classic_with(
     schemata_args: &[&str],
     schemata_env: &[(&str, &str)],
 ) -> serde_json::Value {
+    assert_schemata_outcomes_match_classic_except(tree_name, args, schemata_args, schemata_env, &[])
+}
+
+/// Like [`assert_schemata_outcomes_match_classic_with`], except that each of `accepted`
+/// ends exactly one line of the outcomes that differ, and no other line differs. A line
+/// is `<mutant name>: classic <summary> schemata <summary>`, so an entry names the mutant
+/// without its position.
+fn assert_schemata_outcomes_match_classic_except(
+    tree_name: &str,
+    args: &[&str],
+    schemata_args: &[&str],
+    schemata_env: &[(&str, &str)],
+    accepted: &[&str],
+) -> serde_json::Value {
     let tmp = copy_of_testdata(tree_name);
     let classic_out = tempdir().unwrap();
     let schemata_out = tempdir().unwrap();
@@ -4188,15 +4202,42 @@ fn assert_schemata_outcomes_match_classic_with(
             )
         })
         .collect_vec();
-    assert!(mismatches.is_empty(), "outcomes differ:\n{mismatches:#?}");
+    let unaccepted = mismatches
+        .iter()
+        .filter(|line| !accepted.iter().any(|suffix| line.ends_with(suffix)))
+        .collect_vec();
+    assert!(unaccepted.is_empty(), "outcomes differ:\n{unaccepted:#?}");
+    for suffix in accepted {
+        assert_eq!(
+            mismatches
+                .iter()
+                .filter(|line| line.ends_with(suffix))
+                .count(),
+            1,
+            "accepted mismatch {suffix:?} in {mismatches:#?}"
+        );
+    }
     report
 }
 
+/// The one outcome of the `schemata` tree that differs: `parsed`'s field fixes a type
+/// that the classic deletion leaves to inference, so classically the mutant doesn't
+/// build, and in the schema it builds and is caught.
+const SCHEMATA_TREE_ACCEPTED: &str = "delete field bytes from struct Parsed expression in parsed: classic Unviable schemata CaughtMutant";
+
 #[test]
 fn schemata_outcomes_match_classic_in_schemata_tree_with_dropped_mutants_recorded_unviable() {
-    // Recording proven-unviable mutants without a build is the default.
-    let report =
-        assert_schemata_outcomes_match_classic("schemata", &["--minimum-test-timeout=5"], &[]);
+    // Recording proven-unviable mutants without a build is the default. The one
+    // accepted difference: `parsed`'s field fixes a type that the classic deletion
+    // leaves to inference, so classically the mutant doesn't build, and in the schema
+    // it builds and is caught.
+    let report = assert_schemata_outcomes_match_classic_except(
+        "schemata",
+        &["--minimum-test-timeout=5"],
+        &[],
+        &[],
+        &[SCHEMATA_TREE_ACCEPTED],
+    );
     // Tests are replayed directly: the library's unit tests, the integration test
     // target, then the doctests. The integration target runs only an ignored
     // test, so it isn't replayed for each mutant.
@@ -4225,6 +4266,7 @@ fn schemata_outcomes_match_classic_in_schemata_tree_with_dropped_mutants_recorde
             "FnValue",
             "MatchArm",
             "MatchArmGuard",
+            "StructField",
             "UnaryOperator"
         ]
     );
@@ -4240,8 +4282,24 @@ fn schemata_outcomes_match_classic_in_schemata_tree_with_dropped_mutants_recorde
             "const_context",
             "impl_trait_return",
             "let_chain",
-            "unsupported_genre"
+            "struct_base",
+            "struct_field_missed_retest"
         ]
+    );
+    // No test in this tree reads a source file, so a retest for any other reason must
+    // not count as one.
+    assert_eq!(report["source_read_mutants"], 0);
+    // `parsed_unread`'s mutant is missed with the schema and tested again the classic
+    // way, where it doesn't build: the comparison above holds it `Unviable`.
+    let retested = schemata_fallbacks(&report)
+        .into_iter()
+        .filter(|(_, reason)| reason == "struct_field_missed_retest")
+        .map(|(name, _)| name)
+        .collect_vec();
+    assert_eq!(retested.len(), 1, "{retested:?}");
+    assert!(
+        retested[0].ends_with("delete field bytes from struct Parsed expression in parsed_unread"),
+        "{retested:?}"
     );
     // Recorded unviable without a classic build, and still the same outcome as
     // classic: one from the schema's compile error, one let chain.
@@ -4995,18 +5053,20 @@ fn test_selection_coverage_outcomes_match_classic_in_schemata_tree() {
     if !llvm_tools_available("test_selection_coverage_outcomes_match_classic_in_schemata_tree") {
         return;
     }
-    let report = assert_schemata_outcomes_match_classic_with(
+    let report = assert_schemata_outcomes_match_classic_except(
         "schemata",
         &["--minimum-test-timeout=5"],
         &["--test-selection=coverage"],
         &[],
+        &[SCHEMATA_TREE_ACCEPTED],
     );
     let selection = &report["test_selection"];
     assert_eq!(selection["confirm"], "reached");
     assert_eq!(selection["verdict_changes"], 0);
-    // `scale` is only tested by a doctest, which isn't instrumented, so it's never
-    // reported missed without running the tests.
-    assert_eq!(selection["full_suite_reasons"]["doctests"], 4);
+    // `scale` is only tested by a doctest, which isn't instrumented, and no test
+    // reaches `parsed_unread`, so neither is reported missed without running the
+    // tests: `scale`'s four mutants and `parsed_unread`'s body replacement.
+    assert_eq!(selection["full_suite_reasons"]["doctests"], 5);
     assert!(!mutants_by_plan(&report).contains_key("uncovered"));
 }
 
