@@ -326,11 +326,15 @@ warns and runs all the tests for every mutant.
 ### Individual mutants
 
 Mutants that replace function bodies, binary and unary operators, match arms,
-and match guards are embedded. Others *fall back* to being tested the classic
-way, one build per mutant, after the embedded mutants are tested. Mutants fall
-back if:
+and match guards are embedded, and so are most that delete struct fields. Others
+*fall back* to being tested the classic way, one build per mutant, after the
+embedded mutants are tested. Mutants fall back if:
 
-- they delete struct fields;
+- they delete a field from a struct literal whose base later code might name: any
+  base but a call, a method call or a struct literal, unless the literal is its
+  function body's tail expression, alone or as the only argument of `Ok(…)` or
+  `Some(…)`. Deleting a field moves it out of the base too, and a later use of the
+  base would fail to build outside the mutant's code;
 - they are in a const context (a `const` or `static` item, a `const fn`, an array
   length, and so on), where the id can't be read;
 - they replace the value of a function that returns `impl Trait`: each
@@ -350,6 +354,16 @@ back if:
 
 (Mutants that replace the `&&` of a let chain never compile, and are recorded as
 unviable.)
+
+A mutant whose code would hold a string literal that spans lines falls back too,
+because its arm would add a line to the schema.
+
+The schema puts each embedded mutant's code on one line, the first line of the
+code it replaces. So code there that reads its own source position, through
+`#[track_caller]`, `Location::caller()`, `line!()` or `column!()`, reads another
+line or column than the classic mutant does, and the schema can catch a mutant
+that the classic way misses. Keep such reads out of mutated expressions in a tree
+whose verdicts must be exact.
 
 The baseline builds and runs the tests of every mutant, including those that
 fall back, so the timeouts allow for all of them.
@@ -394,9 +408,15 @@ each mutant separately:
   caught with the schema was caught by what its code does. But the classic way,
   tests read the mutated text, which might make them fail, so mutants in those
   files that are missed with the schema are tested again the classic way.
+- A struct literal's field can fix a type that Rust would otherwise infer, as in
+  `let a = s.bytes().collect(); T { a, ..base }`. In the schema the original code
+  still fixes it, so a mutant that deletes the field builds and is tested, where the
+  classic way it doesn't build. So missed mutants that delete struct fields are
+  tested again the classic way. A caught one keeps its schema outcome.
 
 Mutants tested again the classic way are listed as fallback mutants with the
-reason `environment_cleared` or `source_read_by_tests_missed_retest`.
+reason `environment_cleared`, `source_read_by_tests_missed_retest` or
+`struct_field_missed_retest`.
 
 ## Limitations
 
