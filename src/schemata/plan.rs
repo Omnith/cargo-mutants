@@ -867,8 +867,9 @@ mod test {
     fn plan_file_falls_back_for_struct_field_with_a_base_later_code_can_name() {
         // A place used after the literal, a macro, which can expand to a place, a
         // closure, which captures fields one by one while its function runs on, an
-        // inner block's tail, which is not the function's, and a literal that ends in
-        // a semicolon, which is a statement. Only the struct-field mutants fall back.
+        // inner block's tail, which is not the function's, a literal that ends in a
+        // semicolon, which is a statement, and a tail literal passed to a call other
+        // than `Ok` or `Some`. Only the struct-field mutants fall back.
         let code = indoc! {"
             fn later(base: S) -> (S, String) {
                 let s = S { a: String::new(), ..base };
@@ -888,6 +889,9 @@ mod test {
             }
             fn statement(base: S) {
                 S { e: 5, ..base };
+            }
+            fn wrapped(base: S) -> W {
+                wrap(S { f: 6, ..base })
             }
         "};
         assert_eq!(
@@ -912,6 +916,10 @@ mod test {
                 ),
                 (
                     "src/main.rs: delete field e from struct S expression in statement".to_owned(),
+                    FallbackReason::StructBase
+                ),
+                (
+                    "src/main.rs: delete field f from struct S expression in wrapped".to_owned(),
                     FallbackReason::StructBase
                 ),
             ]
