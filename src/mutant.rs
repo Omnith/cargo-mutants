@@ -57,6 +57,8 @@ pub enum EnclosingSyntax {
     UnaryExpr(Span),
     /// The pattern of a deleted match arm, and its existing guard expression, if any.
     MatchArm { pat: Span, guard: Option<Span> },
+    /// The whole struct literal a field is deleted from.
+    StructExpr(Span),
 }
 
 /// A mutation applied to source code.
