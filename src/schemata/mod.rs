@@ -66,12 +66,15 @@ use self::coverage::{
     Confirm, FullSuiteReason, Plan, UnobservedFiles, same_test_binaries, tree_roots,
 };
 use self::embed::{Blame, Embedding, LeaveOut, proven_unviable};
+use self::generate::MutantId;
 use self::jobs::Probe;
 use self::markers::Markers;
 use self::plan::FallbackReason;
 use self::reads::named_files;
 use self::replay::ReplayCommand;
-use self::run::{Baseline, MutantTest, Pass, Runner, Selector, TestExec, Tested, Work};
+use self::run::{
+    Baseline, MutantTest, Pass, Runner, SchemaAttempt, Selector, TestExec, Tested, Work,
+};
 use crate::build_dir::BuildDir;
 use crate::console::Console;
 use crate::lab::{TestsForMutant, make_jobserver, test_mutants_after_baseline};
@@ -329,6 +332,10 @@ struct Report {
     /// Number of mutant tests where cargo recompiled something.
     unexpected_rebuilds: usize,
     fallback_mutants: Vec<FallbackMutant>,
+    /// How the schema's test ended for each mutant then handed to the classic way,
+    /// reported on its `fallback_mutants` entry.
+    #[serde(skip)]
+    schema_attempts: HashMap<MutantId, SchemaAttempt>,
     /// Fallback mutants whose compile errors prove them unviable.
     proven_unviable: usize,
     /// What happened to proven-unviable mutants: `classic` or `unviable`.
@@ -538,6 +545,10 @@ struct FallbackMutant {
     blame: Vec<Blame>,
     /// The errors prove the mutant unviable, without building it classically.
     proven_unviable: bool,
+    /// How the schema's test of it ended, if it was tested with the schema before it
+    /// was handed to the classic way.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    schema_attempt: Option<SchemaAttempt>,
 }
 
 /// The fallback mutants with one reason that were tested the classic way.
@@ -574,12 +585,13 @@ impl Report {
         self.fallback = embedding.fallback().count();
         self.fallback_mutants = embedding
             .fallback_blamed()
-            .map(|(m, reason, blame)| FallbackMutant {
+            .map(|(id, m, reason, blame)| FallbackMutant {
                 name: m.name(true),
                 genre: m.genre.clone(),
                 reason,
                 blame: blame.to_vec(),
                 proven_unviable: proven_unviable(reason, blame),
+                schema_attempt: self.schema_attempts.get(&id).cloned(),
             })
             .collect();
         self.proven_unviable = self
@@ -1206,7 +1218,10 @@ pub(crate) fn test_mutants(
     )? {
         match tested {
             Tested::Recorded(test) => report.mutant_tests.push(test),
-            Tested::NeedsClassic(id, reason) => embedding.fall_back(id, reason),
+            Tested::NeedsClassic(id, reason, attempt) => {
+                embedding.fall_back(id, reason);
+                report.schema_attempts.insert(id, attempt);
+            }
         }
     }
     report.mutant_tests_wall_seconds = tests_start.elapsed().as_secs_f64();

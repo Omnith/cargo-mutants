@@ -421,14 +421,20 @@ each mutant separately:
   `let a = s.bytes().collect(); T { a, ..base }`. In the schema the original code
   still fixes it, so a mutant that deletes the field builds and is tested, where the
   classic way it doesn't build. So missed mutants that delete struct fields, and
-  those that time out, are tested again the classic way. A caught one keeps its
-  schema outcome. So it can be caught where the classic way doesn't build it, or,
-  where the deletion leaves an integer literal's type to its default, where the
+  those that time out, are tested again the classic way, in any file. In a file
+  that tests might read, they keep the reason `source_read_by_tests_missed_retest`.
+  Each one that times out costs a classic build, and one that hangs the classic way
+  too costs a second full timeout; its verdict stays `Timeout`. A caught one keeps
+  its schema outcome. So it can be caught where the classic way doesn't build it,
+  or, where the deletion leaves an integer literal's type to its default, where the
   classic mutant builds with another type and is missed.
 
 Mutants tested again the classic way are listed as fallback mutants with the
 reason `environment_cleared`, `source_read_by_tests_missed_retest` or
-`struct_field_missed_retest`.
+`struct_field_missed_retest`. Each such entry in `schemata.json` also holds
+`schema_attempt`: the `summary` of the schema's test, `MissedMutant` or `Timeout`,
+and its `seconds`. `outcomes.json` holds the classic outcome, so `schema_attempt`
+is the only record of a hang with the schema.
 
 ## Limitations
 

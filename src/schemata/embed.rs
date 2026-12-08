@@ -270,12 +270,12 @@ impl Embedding {
     /// Mutants not embedded, why, and the compile errors that dropped them, if any.
     pub(crate) fn fallback_blamed(
         &self,
-    ) -> impl Iterator<Item = (&Mutant, FallbackReason, &[Blame])> {
+    ) -> impl Iterator<Item = (MutantId, &Mutant, FallbackReason, &[Blame])> {
         self.candidates.iter().filter_map(|c| {
             c.placement
                 .as_ref()
                 .err()
-                .map(|r| (&c.mutant, *r, c.blame.as_slice()))
+                .map(|r| (c.id, &c.mutant, *r, c.blame.as_slice()))
         })
     }
 
@@ -633,7 +633,7 @@ mod test {
             coded_error_at("E0599", "src/main.rs", arm + 1),
         ];
         embedding.drop_for_errors(&errors, "/tmp".into());
-        let blame = embedding.fallback_blamed().next().unwrap().2;
+        let blame = embedding.fallback_blamed().next().unwrap().3;
         assert_eq!(
             blame,
             [
@@ -674,7 +674,7 @@ mod test {
         assert_eq!(
             embedding
                 .fallback_blamed()
-                .map(|(m, reason, blame)| (m.name(false), proven_unviable(reason, blame)))
+                .map(|(_, m, reason, blame)| (m.name(false), proven_unviable(reason, blame)))
                 .collect_vec(),
             [
                 ("src/main.rs: replace f -> u32 with 0".to_owned(), false),
@@ -683,7 +683,7 @@ mod test {
                 ("src/main.rs: replace + with * in f".to_owned(), false),
             ]
         );
-        let (_, reason, blame) = embedding.fallback_blamed().next().unwrap();
+        let (_, _, reason, blame) = embedding.fallback_blamed().next().unwrap();
         assert_eq!(reason, FallbackReason::EnclosingSiteCompileError);
         assert_eq!(
             blame
@@ -741,10 +741,10 @@ mod test {
         .unwrap();
         let let_chain = embedding
             .fallback_blamed()
-            .filter(|(_, reason, _)| *reason == FallbackReason::LetChain)
+            .filter(|(_, _, reason, _)| *reason == FallbackReason::LetChain)
             .collect_vec();
         assert_eq!(let_chain.len(), 1);
-        let (mutant, reason, blame) = let_chain[0];
+        let (_, mutant, reason, blame) = let_chain[0];
         assert_eq!(mutant.name(false), "src/main.rs: replace && with || in f");
         assert!(proven_unviable(reason, blame));
     }

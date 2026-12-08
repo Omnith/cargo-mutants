@@ -4299,6 +4299,17 @@ fn schemata_outcomes_match_classic_in_schemata_tree_with_dropped_mutants_recorde
         .sorted()
         .collect_vec();
     assert_eq!(retested.len(), 2, "{retested:?}");
+    // Each records how the schema's test ended before it was tested again.
+    let attempts = schema_attempt_summaries(&report);
+    assert_eq!(
+        attempts
+            .iter()
+            .filter(|(name, _)| retested.contains(name))
+            .map(|(_, summary)| summary.as_str())
+            .collect_vec(),
+        ["MissedMutant", "Timeout"],
+        "{attempts:?}"
+    );
     assert!(
         retested[0].ends_with("delete field bytes from struct Parsed expression in parsed_unread"),
         "{retested:?}"
@@ -4622,6 +4633,29 @@ fn schemata_mutant_tests(report: &serde_json::Value) -> Vec<(String, String, boo
         .collect()
 }
 
+/// The names of the fallback mutants that the schema tested before handing them to the
+/// classic way, from `schemata.json`, with how the schema's test ended. Each must also
+/// record that test's seconds.
+fn schema_attempt_summaries(report: &serde_json::Value) -> Vec<(String, String)> {
+    report["fallback_mutants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| !t["schema_attempt"].is_null())
+        .map(|t| {
+            assert!(
+                t["schema_attempt"]["seconds"].as_f64().unwrap() > 0.0,
+                "{t}"
+            );
+            (
+                t["name"].as_str().unwrap().to_owned(),
+                t["schema_attempt"]["summary"].as_str().unwrap().to_owned(),
+            )
+        })
+        .sorted()
+        .collect()
+}
+
 /// The names of the fallback mutants, from `schemata.json`, with their reasons.
 fn schemata_fallbacks(report: &serde_json::Value) -> Vec<(String, String)> {
     report["fallback_mutants"]
@@ -4642,9 +4676,14 @@ fn schemata_embeds_files_named_in_source_and_retests_their_missed_mutants_in_sch
  {
     // The tests read source files with `include_str!`. Those files are embedded, since
     // their text is the same for every mutant; but mutants in them that the schema
-    // misses are tested again the classic way, where the mutated text is read.
-    let report =
-        assert_schemata_outcomes_match_classic("schemata_reads_own_source", &["--workspace"], &[]);
+    // misses are tested again the classic way, where the mutated text is read. A
+    // struct-field mutant there that times out is tested again too, keeping the
+    // source-read reason: `stride`'s doesn't build the classic way.
+    let report = assert_schemata_outcomes_match_classic(
+        "schemata_reads_own_source",
+        &["--workspace", "--minimum-test-timeout=5"],
+        &[],
+    );
     let read_files = ["module_reader/src/shapes.rs", "root_reader/src/lib.rs"];
     assert_eq!(report["source_read_files"], json!(read_files));
     let in_read_file = |name: &str| read_files.iter().any(|f| name.starts_with(f));
@@ -4663,8 +4702,17 @@ fn schemata_embeds_files_named_in_source_and_retests_their_missed_mutants_in_sch
             .unique()
             .sorted()
             .collect_vec(),
-        ["area", "sub"],
+        ["area", "stride", "sub"],
         "{fallbacks:?}"
+    );
+    assert_eq!(
+        schema_attempt_summaries(&report)
+            .into_iter()
+            .filter(|(name, _)| name
+                .ends_with("delete field step from struct Stride expression in stride"))
+            .map(|(_, summary)| summary)
+            .collect_vec(),
+        ["Timeout"]
     );
     for (name, reason) in &fallbacks {
         assert_eq!(reason, "source_read_by_tests_missed_retest", "{name}");
