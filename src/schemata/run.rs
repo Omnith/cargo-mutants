@@ -155,7 +155,8 @@ pub(crate) struct Work {
     /// Index of the package selection whose tests are run.
     pub selection: usize,
     /// If set, a missed outcome with the schema can't be trusted, for this reason,
-    /// and the mutant should be tested the classic way instead.
+    /// and the mutant should be tested the classic way instead. For
+    /// [`FallbackReason::StructFieldMissedRetest`], a timeout can't be trusted either.
     pub classic_if_missed: Option<FallbackReason>,
     /// With coverage-based selection, which tests to run.
     pub plan: Option<Plan>,
@@ -1028,8 +1029,9 @@ impl Runner<'_> {
     ///
     /// Each work item gives the index in `selections` of the packages to test.
     ///
-    /// Items with [`Work::classic_if_missed`] set that are missed are not recorded,
-    /// but returned as [`Tested::NeedsClassic`] to be tested the classic way.
+    /// Items with [`Work::classic_if_missed`] set that are missed, or that delete a
+    /// struct field and time out, are not recorded, but returned as
+    /// [`Tested::NeedsClassic`] to be tested the classic way.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn test_embedded(
         &self,
@@ -1287,8 +1289,12 @@ impl Runner<'_> {
         let duration = start.elapsed();
         self.console
             .scenario_phase_finished(&console_key, Phase::Test);
+        // A struct-field mutant that times out is tested again the classic way too:
+        // the schema can build one that the classic way can't, and it can hang.
         if let Some(reason) = classic_if_missed
-            && process_status.is_success()
+            && (process_status.is_success()
+                || (reason == FallbackReason::StructFieldMissedRetest
+                    && process_status.is_timeout()))
         {
             self.hand_over_to_classic(
                 id,

@@ -124,6 +124,32 @@ pub fn parsed_unread(raw: &str) -> Parsed {
     }
 }
 
+/// The same inference, where deleting `step` leaves it 0, so `strides` never ends.
+/// The classic way the mutant doesn't build. In the schema it times out, and is then
+/// tested again the classic way.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Stride {
+    pub step: usize,
+    pub end: usize,
+}
+
+pub fn stride(raw: &str, end: usize) -> Stride {
+    let step = raw.parse().unwrap();
+    Stride {
+        step,
+        ..Stride {
+            end,
+            ..Default::default()
+        }
+    }
+}
+
+pub fn strides(stride: &Stride) -> usize {
+    (0..)
+        .take_while(|i| i * stride.step < stride.end)
+        .count()
+}
+
 /// The base is a place the function reads after the literal. Deleting `name` moves
 /// it out of `base` too, so the later `base.name` doesn't build, the classic way or
 /// in the schema, where the error would land outside the mutant's arm. So the
@@ -236,6 +262,7 @@ mod test {
     fn values() {
         assert_eq!(config(3).size, 3);
         assert_eq!(parsed("ab").bytes, b"ab");
+        assert_eq!(strides(&stride("2", 10)), 5);
         let base = Config {
             name: "n".to_owned(),
             size: 2,

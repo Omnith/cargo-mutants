@@ -977,9 +977,9 @@ pub(crate) fn test_mutants(
     // every mutant, so a caught mutant was caught by its behavior, as it would be the
     // classic way; but the classic way the mutated text is read, which might make
     // tests fail, so a missed mutant is tested again that way.
-    // A missed mutant that deletes a struct field is tested again that way too: the
-    // schema's original arm can fix a type the deletion leaves to inference, so the
-    // schema can build a mutant that the classic way can't.
+    // A missed or timed-out mutant that deletes a struct field is tested again that
+    // way too: the schema's original arm can fix a type the deletion leaves to
+    // inference, so the schema can build a mutant that the classic way can't.
     let mut work = embedding
         .embedded()
         .map(|(id, mutant)| {

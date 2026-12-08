@@ -4289,16 +4289,22 @@ fn schemata_outcomes_match_classic_in_schemata_tree_with_dropped_mutants_recorde
     // No test in this tree reads a source file, so a retest for any other reason must
     // not count as one.
     assert_eq!(report["source_read_mutants"], 0);
-    // `parsed_unread`'s mutant is missed with the schema and tested again the classic
-    // way, where it doesn't build: the comparison above holds it `Unviable`.
+    // `parsed_unread`'s mutant is missed with the schema, and `stride`'s times out.
+    // Each is tested again the classic way, where it doesn't build: the comparison
+    // above holds both `Unviable`.
     let retested = schemata_fallbacks(&report)
         .into_iter()
         .filter(|(_, reason)| reason == "struct_field_missed_retest")
         .map(|(name, _)| name)
+        .sorted()
         .collect_vec();
-    assert_eq!(retested.len(), 1, "{retested:?}");
+    assert_eq!(retested.len(), 2, "{retested:?}");
     assert!(
         retested[0].ends_with("delete field bytes from struct Parsed expression in parsed_unread"),
+        "{retested:?}"
+    );
+    assert!(
+        retested[1].ends_with("delete field step from struct Stride expression in stride"),
         "{retested:?}"
     );
     // Recorded unviable without a classic build, and still the same outcome as

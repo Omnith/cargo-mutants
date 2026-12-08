@@ -25,7 +25,9 @@ use crate::span::{LineColumn, Span};
 #[serde(rename_all = "snake_case")]
 pub(crate) enum FallbackReason {
     /// The generator doesn't support this genre, or the mutant lacks the enclosing
-    /// syntax its genre needs.
+    /// syntax its genre needs, or the generator can't embed its shape: a struct
+    /// literal with an outer attribute, which in the schema's parentheses would be an
+    /// attribute on an expression, which doesn't build.
     UnsupportedGenre,
     /// Inside a const context (const/static item, `const fn`, array length, ...),
     /// where the runtime id can't be read.
@@ -81,9 +83,9 @@ pub(crate) enum FallbackReason {
     /// because a test cleared the environment or it ran at build time, so that
     /// can't be trusted.
     EnvironmentCleared,
-    /// The mutant deletes a struct field and was missed. In the schema the original arm
-    /// can fix a type that the deletion leaves to inference, so the schema can build a
-    /// mutant that doesn't build the classic way: it's tested again that way.
+    /// The mutant deletes a struct field and was missed or timed out. In the schema the
+    /// original arm can fix a type that the deletion leaves to inference, so the schema
+    /// can build a mutant that doesn't build the classic way: it's tested again that way.
     StructFieldMissedRetest,
     /// No test process recorded that it ran schema code seeing the mutant id, so
     /// it's not known that tests see the id, as they might not when run in a sandbox.
@@ -380,8 +382,9 @@ struct SyntaxFacts<'a> {
     binaries: HashMap<ExprKey, BinaryInfo>,
     /// The parent of each binary expression that is an operand of another.
     parents: HashMap<ExprKey, (ExprKey, Side)>,
-    /// Struct literals with a base, and whether the base is a fresh value that no
-    /// later code can name: a call, a method call or a struct literal.
+    /// Struct literals with a base and no outer attribute, and whether the base is a
+    /// fresh value that no later code can name: a call, a method call or a struct
+    /// literal.
     struct_bases: HashMap<ExprKey, bool>,
     /// Struct literals that are a function body's tail expression, alone or as the
     /// only argument of `Ok(…)` or `Some(…)`: no later code in the function can name
@@ -590,7 +593,9 @@ impl<'ast> Visit<'ast> for SyntaxFacts<'_> {
     }
 
     fn visit_expr_struct(&mut self, i: &'ast syn::ExprStruct) {
-        if let Some(rest) = &i.rest {
+        if let Some(rest) = &i.rest
+            && i.attrs.is_empty()
+        {
             let fresh = matches!(
                 **rest,
                 Expr::Call(_) | Expr::MethodCall(_) | Expr::Struct(_)
@@ -831,9 +836,12 @@ mod test {
     #[test]
     fn plan_file_embeds_struct_field_of_a_tail_literal_with_a_place_base() {
         // Nothing in the function runs after its tail expression, so no later code
-        // can name what the deletion moves out of the place. A trait's default body
-        // is a function body too.
+        // can name what the deletion moves out of the place. A method's or a trait's
+        // default body is a function body too.
         let code = indoc! {"
+            fn free(base: S) -> S {
+                S { v: 0, ..base }
+            }
             impl S {
                 fn alone(self) -> S {
                     S { x: 1, ..self }
@@ -856,7 +864,7 @@ mod test {
             .iter()
             .filter(|(name, _)| name.contains("delete field"))
             .count();
-        assert_eq!(struct_fields, 4, "{names:#?}");
+        assert_eq!(struct_fields, 5, "{names:#?}");
         assert!(
             names.iter().all(|(_, reason)| reason.is_none()),
             "{names:#?}"
@@ -921,6 +929,36 @@ mod test {
                 (
                     "src/main.rs: delete field f from struct S expression in wrapped".to_owned(),
                     FallbackReason::StructBase
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn plan_file_falls_back_for_struct_field_of_a_literal_with_an_outer_attribute() {
+        // The attribute is part of the literal's span, so the schema's arms would hold
+        // it inside parentheses, where an attribute on an expression doesn't build
+        // (`E0658`). Each literal would embed without its attribute.
+        let code = indoc! {"
+            fn tail(base: S) -> S {
+                #[allow(unused)]
+                S { a: 1, ..base }
+            }
+            fn statement() {
+                #[allow(unused)]
+                S { b: 2, ..S::new() };
+            }
+        "};
+        assert_eq!(
+            fallbacks(code),
+            [
+                (
+                    "src/main.rs: delete field a from struct S expression in tail".to_owned(),
+                    FallbackReason::UnsupportedGenre
+                ),
+                (
+                    "src/main.rs: delete field b from struct S expression in statement".to_owned(),
+                    FallbackReason::UnsupportedGenre
                 ),
             ]
         );
