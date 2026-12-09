@@ -196,6 +196,26 @@ impl Process {
     }
 }
 
+/// Kill a child that is still running when its `Process` is dropped.
+///
+/// `std::process::Child` does not kill on drop. Without this, an error or a panic
+/// between `start` and the child's exit leaves the child running, and on Unix it
+/// outlives cargo-mutants in its own process group. Logging an interrupt to a stderr
+/// that nobody reads any more is one such panic.
+impl Drop for Process {
+    fn drop(&mut self) {
+        // a child already waited on gives its saved status here, so a pid that may have
+        // been reused is never signalled
+        if let Ok(None) = self.child.try_wait() {
+            // no logging here: a drop while unwinding from a failed write to the terminal
+            // would panic again and abort before the child is reaped
+            if terminate_child(&mut self.child).is_ok() {
+                let _ = self.child.wait();
+            }
+        }
+    }
+}
+
 /// The result of running a single child process.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Exit {

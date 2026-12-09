@@ -202,6 +202,13 @@ up the CPU will continue.
 Therefore we need to also intercept the signal to cargo-mutants and manually
 pass it on to the subprocess group.
 
+The loop that waits on the child kills the group on a timeout, a failed test or
+an interrupt. Any other way out of that loop, an error or a panic, drops the
+`Process`, and its `Drop` kills the group too. One such panic is writing the
+interrupt message when nothing reads stderr any more, as on Ctrl-C of
+`cargo mutants 2>&1 | tee log`. Nothing runs when cargo-mutants itself gets
+`SIGKILL`, so that still leaves the group running.
+
 ## Output directory handling
 
 Various output files, including the text output from all the cargo commands are
