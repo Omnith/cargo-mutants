@@ -388,6 +388,24 @@ mod terminate_test {
     use crate::console::Console;
     use crate::output::OutputDir;
 
+    /// Run `sh -c script` in `dir` with a test timeout, as a mutant's tests are run.
+    fn run_shell(script: &str, dir: &Utf8Path, timeout: Duration) -> Exit {
+        let mut output_dir = OutputDir::new(dir).unwrap();
+        let mut log = output_dir.start_log("shell").unwrap();
+        let argv = ["sh", "-c", script].map(str::to_owned);
+        Process::run(
+            &argv,
+            &Env::default(),
+            dir,
+            Some(timeout),
+            None,
+            &mut log,
+            &Console::new(),
+            None,
+        )
+        .unwrap()
+    }
+
     /// A child that handles `SIGTERM` gets time to run its handler, and one that
     /// outlasts it is killed, so that terminating a child neither cuts its cleanup
     /// short nor waits forever.
@@ -395,30 +413,16 @@ mod terminate_test {
     fn timed_out_child_that_traps_sigterm_runs_its_handler_and_is_then_killed() {
         let tmp = tempfile::tempdir().unwrap();
         let tmp_path = Utf8Path::from_path(tmp.path()).unwrap().to_owned();
-        // the handler takes a second, so it finishes only if the group gets time after
-        // SIGTERM; then the loop carries on, so only SIGKILL ends it
-        let argv = [
-            "sh",
-            "-c",
-            "echo $$ > pgid; trap 'sleep 1; echo done > handled' TERM; while :; do sleep 1; done",
-        ]
-        .map(str::to_owned);
         let (sender, receiver) = channel();
         let run_path = tmp_path.clone();
         spawn(move || {
-            let mut output_dir = OutputDir::new(&run_path).unwrap();
-            let mut log = output_dir.start_log("trap").unwrap();
-            let exit = Process::run(
-                &argv,
-                &Env::default(),
-                &run_path,
-                Some(Duration::from_secs(1)),
-                None,
-                &mut log,
-                &Console::new(),
-                None,
-            );
-            sender.send(exit.unwrap()).unwrap();
+            // the handler takes a second, so it finishes only if the group gets time
+            // after SIGTERM; then the loop carries on, so only SIGKILL ends it
+            let script = "echo $$ > pgid; trap 'sleep 1; echo done > handled' TERM; \
+                          while :; do sleep 1; done";
+            sender
+                .send(run_shell(script, &run_path, Duration::from_secs(1)))
+                .unwrap();
         });
         let exit = receiver.recv_timeout(Duration::from_secs(30));
         let pgid = Pid::from_raw(
@@ -438,5 +442,19 @@ mod terminate_test {
             assert!(Instant::now() < deadline, "the child's group outlived it");
             sleep(Duration::from_millis(50));
         }
+    }
+
+    /// A child that exits on `SIGTERM` is not held for the grace period, so stopping a
+    /// mutant's tests, which happens for every caught mutant, stays fast.
+    #[test]
+    fn timed_out_child_that_exits_on_sigterm_is_not_held_for_the_grace_period() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tmp_path = Utf8Path::from_path(tmp.path()).unwrap();
+        let start = Instant::now();
+        let exit = run_shell("sleep 60", tmp_path, Duration::from_millis(500));
+        let elapsed = start.elapsed();
+        assert_eq!(exit, Exit::Timeout);
+        // the grace period is at least 3 s, so this is well clear of both sides
+        assert!(elapsed < Duration::from_millis(2500), "took {elapsed:?}");
     }
 }

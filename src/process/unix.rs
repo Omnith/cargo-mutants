@@ -12,10 +12,26 @@ use crate::Result;
 
 use super::Exit;
 
-/// How long a child's process group has to exit after `SIGTERM`, before `SIGKILL`.
+/// How long a child's process group has at least to exit after `SIGTERM`, before
+/// `SIGKILL`.
 ///
-/// A test that handles `SIGTERM` gets this long to clean up. One that ignores it, or
-/// whose handler does not exit, is killed after it.
+/// The grace is counted in polls of [`GRACE_POLL_INTERVAL`], and each sleep overshoots,
+/// so the real grace is somewhat longer.
+///
+/// A test that handles `SIGTERM` gets this long to clean up: to remove its files or
+/// stop its own children. One that ignores it, or whose handler does not exit, is
+/// killed after it. A second is tight for such a handler on a loaded machine. Ten
+/// seconds would add that much to every termination of a test that ignores `SIGTERM`,
+/// and `--stop-tests-on-failure` terminates once per caught mutant.
+///
+/// A group that exits on `SIGTERM` is not held for the grace: the poll sees it gone.
+/// But on Linux a member that died stays in the group as a zombie until its parent
+/// reaps it. An orphaned member's parent is PID 1. If PID 1 never reaps, every
+/// termination waits the whole grace. That costs time, not verdicts. It happens when
+/// cargo-mutants runs as PID 1, as in a plain `docker run`, or under an init that does
+/// not reap, such as `tail -f /dev/null` as a container's command. The remedy is an
+/// init that reaps, such as `docker run --init`, or making cargo-mutants a subreaper
+/// that reaps the group with `waitpid(-pgid, WNOHANG)`.
 const TERMINATE_GRACE: Duration = Duration::from_secs(3);
 
 /// How often to check, during [`TERMINATE_GRACE`], whether the group has exited.
@@ -47,14 +63,32 @@ pub(super) fn terminate_child(child: &mut Child) -> Result<()> {
 
 /// Send `signal` to a process group, or with `None` only check it; return whether the
 /// group exists.
-#[mutants::skip] // hard to exercise the ESRCH and EPERM edge cases
 fn signal_group(pgid: Pid, signal: Option<Signal>) -> Result<bool> {
     match killpg(pgid, signal) {
         Ok(()) => Ok(true),
-        Err(Errno::ESRCH) => Ok(false),
-        // macOS can return EPERM for a group that no longer exists
-        Err(Errno::EPERM) if cfg!(target_os = "macos") => Ok(false),
-        Err(errno) => bail!("failed to signal child process group: error {errno}"),
+        Err(errno) => group_exists_after_refusal(errno, signal),
+    }
+}
+
+/// Whether a process group exists, given that `killpg` refused `signal` with `errno`.
+///
+/// `ESRCH` means the group is gone. `EPERM` means no member could be signalled. On
+/// macOS that happens for a group of zombies only, so the group is gone. Elsewhere it
+/// means the live members belong to another user: the group still exists, and a
+/// `SIGKILL` can do no more. A refused first `SIGTERM` is an error: then not even the
+/// child could be signalled.
+// ESRCH is the normal end of every termination, and `process::terminate_test` covers
+// it through `terminate_child`. The
+// EPERM arms need another user's processes, or on macOS a group of zombies caught
+// between polls, which tests cannot arrange. Their platform switch would also be an
+// equivalent mutant on the platform that runs the tests.
+#[mutants::skip]
+fn group_exists_after_refusal(errno: Errno, signal: Option<Signal>) -> Result<bool> {
+    match errno {
+        Errno::ESRCH => Ok(false),
+        Errno::EPERM if cfg!(target_os = "macos") => Ok(false),
+        Errno::EPERM if signal != Some(Signal::SIGTERM) => Ok(true),
+        errno => bail!("failed to signal child process group: error {errno}"),
     }
 }
 
