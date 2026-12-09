@@ -82,7 +82,7 @@ pub const fn double(x: u32) -> u32 {
     x * 2
 }
 
-/// Deleting a field from a struct literal with a base isn't embedded.
+/// Deleting a field from a struct literal whose base is a call is embedded.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Config {
     pub name: String,
@@ -94,6 +94,72 @@ pub fn config(size: usize) -> Config {
         size,
         ..Default::default()
     }
+}
+
+/// A struct literal's field that fixes the type `collect` infers. Deleting it the
+/// classic way leaves the type unknown, so that mutant doesn't build (`E0283`). In the
+/// schema the original arm still fixes it, so the mutant builds and is tested. Here a
+/// test reads the field, so the schema catches a mutant the classic way calls unviable.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Parsed {
+    pub bytes: Vec<u8>,
+    pub len: usize,
+}
+
+pub fn parsed(raw: &str) -> Parsed {
+    let bytes = raw.bytes().collect();
+    Parsed {
+        bytes,
+        ..Default::default()
+    }
+}
+
+/// The same shape, which no test reads: the schema misses its mutant, which is then
+/// tested again the classic way, where it doesn't build.
+pub fn parsed_unread(raw: &str) -> Parsed {
+    let bytes = raw.bytes().collect();
+    Parsed {
+        bytes,
+        ..Default::default()
+    }
+}
+
+/// The same inference, where deleting `step` leaves it 0, so `strides` never ends.
+/// The classic way the mutant doesn't build. In the schema it times out, and is then
+/// tested again the classic way.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Stride {
+    pub step: usize,
+    pub end: usize,
+}
+
+pub fn stride(raw: &str, end: usize) -> Stride {
+    let step = raw.parse().unwrap();
+    Stride {
+        step,
+        ..Stride {
+            end,
+            ..Default::default()
+        }
+    }
+}
+
+pub fn strides(stride: &Stride) -> usize {
+    (0..)
+        .take_while(|i| i * stride.step < stride.end)
+        .count()
+}
+
+/// The base is a place the function reads after the literal. Deleting `name` moves
+/// it out of `base` too, so the later `base.name` doesn't build, the classic way or
+/// in the schema, where the error would land outside the mutant's arm. So the
+/// mutant falls back as `struct_base` instead of failing the schema's build.
+pub fn unnamed(base: Config) -> (Config, String) {
+    let config = Config {
+        name: String::new(),
+        ..base
+    };
+    (config, base.name)
 }
 
 /// Various return types for `FnValue` mutants.
@@ -195,6 +261,22 @@ mod test {
     #[test]
     fn values() {
         assert_eq!(config(3).size, 3);
+        assert_eq!(parsed("ab").bytes, b"ab");
+        assert_eq!(strides(&stride("2", 10)), 5);
+        let base = Config {
+            name: "n".to_owned(),
+            size: 2,
+        };
+        assert_eq!(
+            unnamed(base),
+            (
+                Config {
+                    name: String::new(),
+                    size: 2
+                },
+                "n".to_owned()
+            )
+        );
         assert_eq!(label(5), "n=5");
         assert_eq!(evens(5), [0, 2, 4]);
         assert_eq!(odds(6).collect::<Vec<_>>(), [1, 3, 5]);

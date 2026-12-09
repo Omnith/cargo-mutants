@@ -5,7 +5,7 @@
 
 #![warn(clippy::pedantic)]
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 
 use anyhow::Context;
@@ -24,7 +24,10 @@ use crate::span::{LineColumn, Span};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum FallbackReason {
-    /// The generator doesn't support this genre (e.g. `StructField`).
+    /// The generator doesn't support this genre, or the mutant lacks the enclosing
+    /// syntax its genre needs, or the generator can't embed its shape: a struct
+    /// literal with an outer attribute, which in the schema's parentheses would be an
+    /// attribute on an expression, which doesn't build.
     UnsupportedGenre,
     /// Inside a const context (const/static item, `const fn`, array length, ...),
     /// where the runtime id can't be read.
@@ -37,6 +40,11 @@ pub(crate) enum FallbackReason {
     /// A replacement for the value of a function returning `impl Trait`: each
     /// replacement has its own concrete type, but the function can return only one.
     ImplTraitReturn,
+    /// The mutant deletes a field from a struct literal whose base later code might
+    /// name: deleting the field moves it out of the base too, so a later use fails to
+    /// build outside the mutant's arm. That error can't be blamed on the arm, so it
+    /// would send the enclosing site's mutants, or the whole file's, to the classic way.
+    StructBase,
     /// The package is a proc-macro, whose code runs at compile time.
     ProcMacroCrate,
     /// The package is a dependency of a build script or a proc-macro, perhaps
@@ -75,6 +83,10 @@ pub(crate) enum FallbackReason {
     /// because a test cleared the environment or it ran at build time, so that
     /// can't be trusted.
     EnvironmentCleared,
+    /// The mutant deletes a struct field and was missed or timed out. In the schema the
+    /// original arm can fix a type that the deletion leaves to inference, so the schema
+    /// can build a mutant that doesn't build the classic way: it's tested again that way.
+    StructFieldMissedRetest,
     /// No test process recorded that it ran schema code seeing the mutant id, so
     /// it's not known that tests see the id, as they might not when run in a sandbox.
     MarkersNotRecorded,
@@ -128,6 +140,8 @@ pub(crate) fn plan_file(code: &str, mutants: &[&Mutant]) -> Result<FilePlan> {
         const_ranges: Vec::new(),
         binaries: HashMap::new(),
         parents: HashMap::new(),
+        struct_bases: HashMap::new(),
+        tail_literals: HashSet::new(),
     };
     facts.visit_file(&file);
     let placements = mutants
@@ -184,6 +198,29 @@ fn place(
             );
             (SiteKey::new(expr, SiteKind::Expr), Some(alternative))
         }
+        (Genre::StructField, Some(EnclosingSyntax::StructExpr(literal))) => {
+            let literal = lines.range(code, literal);
+            // A static's literal reports its const context whatever its base.
+            if facts.in_const_context(literal.start) {
+                return Err(FallbackReason::ConstContext);
+            }
+            let key = (literal.start, literal.end);
+            let fresh = *facts
+                .struct_bases
+                .get(&key)
+                .ok_or(FallbackReason::UnsupportedGenre)?;
+            if !fresh && !facts.tail_literals.contains(&key) {
+                return Err(FallbackReason::StructBase);
+            }
+            // The span holds the field's trailing comma, so this is the classic
+            // textual deletion.
+            let alternative = format!(
+                "{}{}",
+                &code[literal.start..span.start],
+                &code[span.end..literal.end]
+            );
+            (SiteKey::new(literal, SiteKind::Expr), Some(alternative))
+        }
         (Genre::MatchArm, Some(EnclosingSyntax::MatchArm { pat, guard })) => match guard {
             None => {
                 let pat_end = lines.range(code, pat).end;
@@ -222,10 +259,13 @@ impl SiteKey {
 /// Re-tokenize Rust code onto a single line, dropping comments.
 ///
 /// This keeps alternatives from adding lines, so the schema preserves line numbers.
+/// A string literal over several lines keeps its newline when re-tokenized, so text
+/// holding one gives `None`: an added line would move every line after it.
 fn single_line(text: &str) -> Option<String> {
     text.parse::<proc_macro2::TokenStream>()
         .ok()
         .map(|tokens| tokens.to_string())
+        .filter(|line| !line.contains('\n'))
 }
 
 /// Byte offset at which to insert the lint allowance: after the file's inner
@@ -342,6 +382,14 @@ struct SyntaxFacts<'a> {
     binaries: HashMap<ExprKey, BinaryInfo>,
     /// The parent of each binary expression that is an operand of another.
     parents: HashMap<ExprKey, (ExprKey, Side)>,
+    /// Struct literals with a base and no outer attribute, and whether the base is a
+    /// fresh value that no later code can name: a call, a method call or a struct
+    /// literal.
+    struct_bases: HashMap<ExprKey, bool>,
+    /// Struct literals that are a function body's tail expression, alone or as the
+    /// only argument of `Ok(…)` or `Some(…)`: no later code in the function can name
+    /// what a deleted field moves out of their base.
+    tail_literals: HashSet<ExprKey>,
 }
 
 impl SyntaxFacts<'_> {
@@ -357,6 +405,24 @@ impl SyntaxFacts<'_> {
     fn add_const(&mut self, node: &impl Spanned) {
         let range = self.range_of(node);
         self.const_ranges.push(range);
+    }
+
+    /// Record the struct literal in `body`'s tail position, if there is one.
+    ///
+    /// A closure's or an `async` block's body is not a function body: a closure
+    /// captures fields one by one, and its enclosing function runs on.
+    fn add_tail(&mut self, body: &syn::Block) {
+        let Some(syn::Stmt::Expr(tail, None)) = body.stmts.last() else {
+            return;
+        };
+        let literal = match tail {
+            Expr::Call(call) if call.args.len() == 1 && is_ok_or_some(&call.func) => &call.args[0],
+            _ => tail,
+        };
+        if let Expr::Struct(_) = literal {
+            let key = self.key_of(literal);
+            self.tail_literals.insert(key);
+        }
     }
 
     fn in_const_context(&self, offset: usize) -> bool {
@@ -439,6 +505,11 @@ impl SyntaxFacts<'_> {
     }
 }
 
+/// True for the single-segment path `Ok` or `Some`.
+fn is_ok_or_some(func: &Expr) -> bool {
+    matches!(func, Expr::Path(path) if path.path.is_ident("Ok") || path.path.is_ident("Some"))
+}
+
 fn is_let_chain(expr: &Expr) -> bool {
     match expr {
         Expr::Let(_) => true,
@@ -499,6 +570,7 @@ impl<'ast> Visit<'ast> for SyntaxFacts<'_> {
         if i.sig.constness.is_some() {
             self.add_const(&i.block);
         }
+        self.add_tail(&i.block);
         syn::visit::visit_item_fn(self, i);
     }
 
@@ -506,16 +578,32 @@ impl<'ast> Visit<'ast> for SyntaxFacts<'_> {
         if i.sig.constness.is_some() {
             self.add_const(&i.block);
         }
+        self.add_tail(&i.block);
         syn::visit::visit_impl_item_fn(self, i);
     }
 
     fn visit_trait_item_fn(&mut self, i: &'ast syn::TraitItemFn) {
-        if let Some(block) = &i.default
-            && i.sig.constness.is_some()
-        {
-            self.add_const(block);
+        if let Some(block) = &i.default {
+            if i.sig.constness.is_some() {
+                self.add_const(block);
+            }
+            self.add_tail(block);
         }
         syn::visit::visit_trait_item_fn(self, i);
+    }
+
+    fn visit_expr_struct(&mut self, i: &'ast syn::ExprStruct) {
+        if let Some(rest) = &i.rest
+            && i.attrs.is_empty()
+        {
+            let fresh = matches!(
+                **rest,
+                Expr::Call(_) | Expr::MethodCall(_) | Expr::Struct(_)
+            );
+            let key = self.key_of(i);
+            self.struct_bases.insert(key, fresh);
+        }
+        syn::visit::visit_expr_struct(self, i);
     }
 
     fn visit_expr_const(&mut self, i: &'ast syn::ExprConst) {
@@ -630,6 +718,9 @@ mod test {
                     _ => a * 2,
                 }
             }
+            fn g(a: u32) -> S {
+                S { a, ..S::new() }
+            }
         "};
         let names = plan_names(code);
         assert!(
@@ -650,6 +741,7 @@ mod test {
                 "FnValue",
                 "MatchArm",
                 "MatchArmGuard",
+                "StructField",
                 "UnaryOperator"
             ]
         );
@@ -672,6 +764,13 @@ mod test {
             async fn g(x: i64) -> i64 {
                 -x + 1
             }
+
+            fn h(a: u32) -> S {
+                S {
+                    x: a + 1,
+                    ..S::new()
+                }
+            }
         "};
         let schema = render_all(code);
         assert_eq!(schema.text.lines().count(), code.lines().count());
@@ -679,18 +778,248 @@ mod test {
     }
 
     #[test]
-    fn plan_file_falls_back_for_struct_field() {
+    fn plan_file_embeds_struct_field_with_a_fresh_base_as_the_textual_deletion() {
+        // Each base is a fresh value: a call, a method call, or a struct literal. The
+        // literals are not in tail position, so only the base lets them embed.
         let code = indoc! {"
-            fn f() -> S {
-                S { a: 1, ..Default::default() }
+            fn call() -> S {
+                let s = S { x: 1, y: 2, ..S::new() };
+                s
+            }
+            fn method(t: T) -> S {
+                let s = S { x: 3, ..t.base() };
+                s
+            }
+            fn literal() -> S {
+                let s = S { y: 4, ..S { x: 5, ..S::new() } };
+                s
+            }
+        "};
+        let texts = site_texts(code);
+        // The site is the whole literal, and the arm is the classic textual deletion
+        // of the field and its comma, re-tokenized onto one line.
+        for (name, site, deleted) in [
+            (
+                "delete field x from struct S expression in call",
+                "S { x: 1, y: 2, ..S::new() }",
+                "S { y: 2, ..S::new() }",
+            ),
+            (
+                "delete field y from struct S expression in call",
+                "S { x: 1, y: 2, ..S::new() }",
+                "S { x: 1, ..S::new() }",
+            ),
+            (
+                "delete field x from struct S expression in method",
+                "S { x: 3, ..t.base() }",
+                "S { ..t.base() }",
+            ),
+            (
+                "delete field y from struct S expression in literal",
+                "S { y: 4, ..S { x: 5, ..S::new() } }",
+                "S { ..S { x: 5, ..S::new() } }",
+            ),
+            (
+                "delete field x from struct S expression in literal",
+                "S { x: 5, ..S::new() }",
+                "S { ..S::new() }",
+            ),
+        ] {
+            assert_eq!(
+                site_of(&texts, &format!("src/main.rs: {name}")),
+                &Ok((site.to_owned(), single_line(deleted).unwrap())),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn plan_file_embeds_struct_field_of_a_tail_literal_with_a_place_base() {
+        // Nothing in the function runs after its tail expression, so no later code
+        // can name what the deletion moves out of the place. A method's or a trait's
+        // default body is a function body too.
+        let code = indoc! {"
+            fn free(base: S) -> S {
+                S { v: 0, ..base }
+            }
+            impl S {
+                fn alone(self) -> S {
+                    S { x: 1, ..self }
+                }
+                fn in_ok(self) -> Result<S, E> {
+                    Ok(S { y: 2, ..self })
+                }
+                fn in_some(base: S) -> Option<S> {
+                    Some(S { z: 3, ..base })
+                }
+            }
+            trait Make {
+                fn make(self, base: S) -> S {
+                    S { w: 4, ..base }
+                }
+            }
+        "};
+        let names = plan_names(code);
+        let struct_fields = names
+            .iter()
+            .filter(|(name, _)| name.contains("delete field"))
+            .count();
+        assert_eq!(struct_fields, 5, "{names:#?}");
+        assert!(
+            names.iter().all(|(_, reason)| reason.is_none()),
+            "{names:#?}"
+        );
+    }
+
+    #[test]
+    fn plan_file_falls_back_for_struct_field_with_a_base_later_code_can_name() {
+        // A place used after the literal, a macro, which can expand to a place, a
+        // closure, which captures fields one by one while its function runs on, an
+        // inner block's tail, which is not the function's, a literal that ends in a
+        // semicolon, which is a statement, and a tail literal passed to a call other
+        // than `Ok` or `Some`. Only the struct-field mutants fall back.
+        let code = indoc! {"
+            fn later(base: S) -> (S, String) {
+                let s = S { a: String::new(), ..base };
+                (s, base.a)
+            }
+            fn macro_base() -> S {
+                let s = S { b: 1, ..base!() };
+                s
+            }
+            fn closure(base: S) -> S {
+                let make = move || S { c: 2, ..base };
+                make()
+            }
+            fn inner_block(base: S) -> (S, u32) {
+                let s = { S { d: 3, ..base } };
+                (s, base.d)
+            }
+            fn statement(base: S) {
+                S { e: 5, ..base };
+            }
+            fn wrapped(base: S) -> W {
+                wrap(S { f: 6, ..base })
             }
         "};
         assert_eq!(
             fallbacks(code),
-            [(
-                "src/main.rs: delete field a from struct S expression in f".to_owned(),
-                FallbackReason::UnsupportedGenre
-            )]
+            [
+                (
+                    "src/main.rs: delete field a from struct S expression in later".to_owned(),
+                    FallbackReason::StructBase
+                ),
+                (
+                    "src/main.rs: delete field b from struct S expression in macro_base".to_owned(),
+                    FallbackReason::StructBase
+                ),
+                (
+                    "src/main.rs: delete field c from struct S expression in closure".to_owned(),
+                    FallbackReason::StructBase
+                ),
+                (
+                    "src/main.rs: delete field d from struct S expression in inner_block"
+                        .to_owned(),
+                    FallbackReason::StructBase
+                ),
+                (
+                    "src/main.rs: delete field e from struct S expression in statement".to_owned(),
+                    FallbackReason::StructBase
+                ),
+                (
+                    "src/main.rs: delete field f from struct S expression in wrapped".to_owned(),
+                    FallbackReason::StructBase
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn plan_file_falls_back_for_struct_field_of_a_literal_with_an_outer_attribute() {
+        // The attribute is part of the literal's span, so the schema's arms would hold
+        // it inside parentheses, where an attribute on an expression doesn't build
+        // (`E0658`). Each literal would embed without its attribute.
+        let code = indoc! {"
+            fn tail(base: S) -> S {
+                #[allow(unused)]
+                S { a: 1, ..base }
+            }
+            fn statement() {
+                #[allow(unused)]
+                S { b: 2, ..S::new() };
+            }
+        "};
+        assert_eq!(
+            fallbacks(code),
+            [
+                (
+                    "src/main.rs: delete field a from struct S expression in tail".to_owned(),
+                    FallbackReason::UnsupportedGenre
+                ),
+                (
+                    "src/main.rs: delete field b from struct S expression in statement".to_owned(),
+                    FallbackReason::UnsupportedGenre
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn plan_file_falls_back_for_struct_field_in_a_static_or_const_as_const_context() {
+        // The id can't be read in a const context, whatever the base: `BASE` alone
+        // would fall back as `StructBase`, and `S::new()` would embed.
+        let code = indoc! {"
+            static A: S = S { a: 1, ..BASE };
+            const B: S = S { b: 2, ..S::new() };
+        "};
+        assert_eq!(
+            fallbacks(code),
+            [
+                (
+                    "src/main.rs: delete field a from struct S expression".to_owned(),
+                    FallbackReason::ConstContext
+                ),
+                (
+                    "src/main.rs: delete field b from struct S expression".to_owned(),
+                    FallbackReason::ConstContext
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn plan_file_falls_back_for_an_alternative_that_would_add_a_line() {
+        // A string literal over several lines keeps its newline when re-tokenized, so
+        // an arm that holds it would add a line and move every line after it. That
+        // holds for every genre whose arm copies code around the mutated span: here a
+        // struct-field deletion and an operator. The deletion of `a` drops the literal
+        // from its arm, and `is_query`'s body replacements hold none, so those embed.
+        let code = indoc! {r#"
+            fn f() -> S {
+                S {
+                    a: "one
+            two",
+                    b: 1,
+                    ..S::new()
+                }
+            }
+            fn is_query(s: &str) -> bool {
+                s == "SELECT id
+                      FROM builds"
+            }
+        "#};
+        assert_eq!(
+            fallbacks(code),
+            [
+                (
+                    "src/main.rs: delete field b from struct S expression in f".to_owned(),
+                    FallbackReason::UntokenizableAlternative
+                ),
+                (
+                    "src/main.rs: replace == with != in is_query".to_owned(),
+                    FallbackReason::UntokenizableAlternative
+                ),
+            ]
         );
     }
 

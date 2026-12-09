@@ -18,7 +18,7 @@ use tracing::{debug, warn};
 
 use super::coverage::{Confirm, FullSuiteReason, Plan, SelectionCoverage, TestCase, batches};
 use super::diagnostics::compile_errors;
-use super::embed::{Blame, Embedding};
+use super::embed::{Blame, Embedding, SchemaAttempt};
 use super::generate::{ID_ENV_VAR, MutantId};
 use super::jobs::{Probe, next_probe};
 use super::markers::Markers;
@@ -29,6 +29,7 @@ use crate::cargo::{build_dir_cargo_env, cargo_argv, stop_if_disk_full};
 use crate::console::Console;
 use crate::fail_fast::{KnownTests, KnownTestsBySelection};
 use crate::interrupt::check_interrupted;
+use crate::mutant::Genre;
 use crate::options::Options;
 use crate::outcome::{Phase, PhaseResult, ScenarioOutcome, SummaryOutcome};
 use crate::output::{OutputDir, ScenarioOutput};
@@ -155,7 +156,8 @@ pub(crate) struct Work {
     /// Index of the package selection whose tests are run.
     pub selection: usize,
     /// If set, a missed outcome with the schema can't be trusted, for this reason,
-    /// and the mutant should be tested the classic way instead.
+    /// and the mutant should be tested the classic way instead. For a mutant that
+    /// deletes a struct field, a timeout can't be trusted either.
     pub classic_if_missed: Option<FallbackReason>,
     /// With coverage-based selection, which tests to run.
     pub plan: Option<Plan>,
@@ -169,9 +171,9 @@ pub(crate) struct Work {
 pub(crate) enum Tested {
     /// The outcome was recorded.
     Recorded(MutantTest),
-    /// The mutant was missed, but that can't be trusted for the given reason, so it
-    /// should be tested the classic way.
-    NeedsClassic(MutantId, FallbackReason),
+    /// The mutant was missed, or it deletes a struct field and timed out, but that
+    /// can't be trusted for the given reason, so it should be tested the classic way.
+    NeedsClassic(MutantId, FallbackReason, SchemaAttempt),
 }
 
 /// The result of the schema baseline.
@@ -1028,8 +1030,9 @@ impl Runner<'_> {
     ///
     /// Each work item gives the index in `selections` of the packages to test.
     ///
-    /// Items with [`Work::classic_if_missed`] set that are missed are not recorded,
-    /// but returned as [`Tested::NeedsClassic`] to be tested the classic way.
+    /// Items with [`Work::classic_if_missed`] set that are missed, or that delete a
+    /// struct field and time out, are not recorded, but returned as
+    /// [`Tested::NeedsClassic`] to be tested the classic way.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn test_embedded(
         &self,
@@ -1086,7 +1089,7 @@ impl Runner<'_> {
         let mut results = results.lock().expect("lock results").split_off(0);
         results.sort_by_key(|r| match r {
             Tested::Recorded(test) => test.id,
-            Tested::NeedsClassic(id, _) => *id,
+            Tested::NeedsClassic(id, _, _) => *id,
         });
         Ok(results)
     }
@@ -1134,29 +1137,36 @@ impl Runner<'_> {
         Ok(())
     }
 
-    /// Abandon a mutant that the schema missed, when that can't be trusted for
-    /// `reason`, so that it is tested the classic way instead.
+    /// Abandon a mutant that the schema missed, or one deleting a struct field that
+    /// timed out, when that can't be trusted for `reason`, so that it is tested the
+    /// classic way instead, with how the schema's test ended for the report.
     fn hand_over_to_classic(
         &self,
         id: MutantId,
         mutant: &Mutant,
         reason: FallbackReason,
-        duration: Duration,
+        attempt: SchemaAttempt,
         console_key: &Utf8Path,
         scenario_output: &mut ScenarioOutput,
-    ) -> Result<()> {
+    ) -> Result<Tested> {
+        let ended = if matches!(attempt.summary, SummaryOutcome::Timeout) {
+            "timed out"
+        } else {
+            "missed"
+        };
         scenario_output.message(&format!(
-            "missed, but that can't be trusted ({reason:?}): testing it the classic way instead"
+            "{ended}, but that can't be trusted ({reason:?}): testing it the classic way instead"
         ))?;
         debug!(
             id,
             name = mutant.name(true),
             ?reason,
-            seconds = duration.as_secs_f64(),
+            summary = ?attempt.summary,
+            seconds = attempt.seconds,
             "schemata.mutant.classic_if_missed"
         );
         self.console.scenario_abandoned(console_key);
-        Ok(())
+        Ok(Tested::NeedsClassic(id, reason, attempt))
     }
 
     /// Test a mutant with `run_once` while other mutants may be tested; if its tests
@@ -1287,18 +1297,29 @@ impl Runner<'_> {
         let duration = start.elapsed();
         self.console
             .scenario_phase_finished(&console_key, Phase::Test);
+        // A struct-field mutant that times out is tested again the classic way too,
+        // whatever its reason: the schema can build one that the classic way can't,
+        // and it can hang.
         if let Some(reason) = classic_if_missed
-            && process_status.is_success()
+            && (process_status.is_success()
+                || (mutant.genre == Genre::StructField && process_status.is_timeout()))
         {
-            self.hand_over_to_classic(
+            let attempt = SchemaAttempt {
+                summary: if process_status.is_timeout() {
+                    SummaryOutcome::Timeout
+                } else {
+                    SummaryOutcome::MissedMutant
+                },
+                seconds: duration.as_secs_f64(),
+            };
+            return self.hand_over_to_classic(
                 id,
                 mutant,
                 reason,
-                duration,
+                attempt,
                 &console_key,
                 &mut scenario_output,
-            )?;
-            return Ok(Tested::NeedsClassic(id, reason));
+            );
         }
         let mut outcome = ScenarioOutcome::new(&scenario_output, scenario.clone());
         for phase in phases {

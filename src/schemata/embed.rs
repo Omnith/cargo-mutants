@@ -17,6 +17,7 @@ use super::generate::{Attribution, MutantId, Schema, helper_module, render};
 use super::plan::{FallbackReason, Placement, plan_file, sites};
 use crate::Result;
 use crate::mutant::Mutant;
+use crate::outcome::SummaryOutcome;
 use crate::path::Utf8PathSlashes;
 
 /// One mutant and whether it is embedded.
@@ -27,8 +28,21 @@ struct Candidate {
     placement: std::result::Result<Placement, FallbackReason>,
     /// The distinct compile errors that dropped this mutant from the schema.
     blame: Vec<Blame>,
+    /// How the schema's test of it ended, if it was tested with the schema before it
+    /// fell back.
+    schema_attempt: Option<SchemaAttempt>,
     /// Recorded as unviable without testing it the classic way.
     recorded_unviable: bool,
+}
+
+/// How the schema's test of a mutant ended, before the mutant was handed to the
+/// classic way: recorded on its `fallback_mutants` entry in `schemata.json`, so that
+/// a hang there is not lost when the classic way records another outcome.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct SchemaAttempt {
+    /// `MissedMutant` or `Timeout`.
+    pub summary: SummaryOutcome,
+    pub seconds: f64,
 }
 
 /// Which part of a schema a compile error was attributed to.
@@ -237,6 +251,7 @@ impl Embedding {
                 id: MutantId::try_from(i + 1).expect("mutant count fits in u32"),
                 placement: placement.expect("every mutant was planned"),
                 blame: Vec::new(),
+                schema_attempt: None,
                 recorded_unviable: false,
             })
             .collect();
@@ -267,15 +282,16 @@ impl Embedding {
             .filter_map(|c| c.placement.as_ref().err().map(|r| (&c.mutant, *r)))
     }
 
-    /// Mutants not embedded, why, and the compile errors that dropped them, if any.
+    /// Mutants not embedded, why, the compile errors that dropped them, if any, and how
+    /// the schema's test of them ended, if they were tested with it.
     pub(crate) fn fallback_blamed(
         &self,
-    ) -> impl Iterator<Item = (&Mutant, FallbackReason, &[Blame])> {
+    ) -> impl Iterator<Item = (&Mutant, FallbackReason, &[Blame], Option<&SchemaAttempt>)> {
         self.candidates.iter().filter_map(|c| {
             c.placement
                 .as_ref()
                 .err()
-                .map(|r| (&c.mutant, *r, c.blame.as_slice()))
+                .map(|r| (&c.mutant, *r, c.blame.as_slice(), c.schema_attempt.as_ref()))
         })
     }
 
@@ -467,11 +483,17 @@ impl Embedding {
         summary
     }
 
-    /// Move one embedded mutant to fallback.
-    pub(crate) fn fall_back(&mut self, id: MutantId, reason: FallbackReason) {
+    /// Move one embedded mutant, tested with the schema, to fallback.
+    pub(crate) fn fall_back(
+        &mut self,
+        id: MutantId,
+        reason: FallbackReason,
+        attempt: SchemaAttempt,
+    ) {
         let candidate = &mut self.candidates[id as usize - 1];
         debug_assert!(candidate.placement.is_ok(), "mutant {id} is embedded");
         candidate.placement = Err(reason);
+        candidate.schema_attempt = Some(attempt);
     }
 
     /// Move every embedded mutant to fallback.
@@ -674,7 +696,7 @@ mod test {
         assert_eq!(
             embedding
                 .fallback_blamed()
-                .map(|(m, reason, blame)| (m.name(false), proven_unviable(reason, blame)))
+                .map(|(m, reason, blame, _)| (m.name(false), proven_unviable(reason, blame)))
                 .collect_vec(),
             [
                 ("src/main.rs: replace f -> u32 with 0".to_owned(), false),
@@ -683,7 +705,7 @@ mod test {
                 ("src/main.rs: replace + with * in f".to_owned(), false),
             ]
         );
-        let (_, reason, blame) = embedding.fallback_blamed().next().unwrap();
+        let (_, reason, blame, _) = embedding.fallback_blamed().next().unwrap();
         assert_eq!(reason, FallbackReason::EnclosingSiteCompileError);
         assert_eq!(
             blame
@@ -741,10 +763,10 @@ mod test {
         .unwrap();
         let let_chain = embedding
             .fallback_blamed()
-            .filter(|(_, reason, _)| *reason == FallbackReason::LetChain)
+            .filter(|(_, reason, _, _)| *reason == FallbackReason::LetChain)
             .collect_vec();
         assert_eq!(let_chain.len(), 1);
-        let (mutant, reason, blame) = let_chain[0];
+        let (mutant, reason, blame, _) = let_chain[0];
         assert_eq!(mutant.name(false), "src/main.rs: replace && with || in f");
         assert!(proven_unviable(reason, blame));
     }
@@ -879,7 +901,14 @@ mod test {
     #[test]
     fn leave_out_keeps_the_reason_of_mutants_already_fallen_back() {
         let mut embedding = embedding();
-        embedding.fall_back(1, FallbackReason::CompileError);
+        embedding.fall_back(
+            1,
+            FallbackReason::CompileError,
+            SchemaAttempt {
+                summary: SummaryOutcome::MissedMutant,
+                seconds: 1.0,
+            },
+        );
         let moved = embedding.leave_out(&LeaveOut {
             files: BTreeSet::from(["src/main.rs".to_owned()]),
             ..LeaveOut::default()

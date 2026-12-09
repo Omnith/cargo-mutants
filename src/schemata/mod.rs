@@ -65,7 +65,7 @@ use self::coverage::decision::{CostInputs, Decision, decide, mutant_seconds, reb
 use self::coverage::{
     Confirm, FullSuiteReason, Plan, UnobservedFiles, same_test_binaries, tree_roots,
 };
-use self::embed::{Blame, Embedding, LeaveOut, proven_unviable};
+use self::embed::{Blame, Embedding, LeaveOut, SchemaAttempt, proven_unviable};
 use self::jobs::Probe;
 use self::markers::Markers;
 use self::plan::FallbackReason;
@@ -538,6 +538,10 @@ struct FallbackMutant {
     blame: Vec<Blame>,
     /// The errors prove the mutant unviable, without building it classically.
     proven_unviable: bool,
+    /// How the schema's test of it ended, if it was tested with the schema before it
+    /// was handed to the classic way.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    schema_attempt: Option<SchemaAttempt>,
 }
 
 /// The fallback mutants with one reason that were tested the classic way.
@@ -574,12 +578,13 @@ impl Report {
         self.fallback = embedding.fallback().count();
         self.fallback_mutants = embedding
             .fallback_blamed()
-            .map(|(m, reason, blame)| FallbackMutant {
+            .map(|(m, reason, blame, schema_attempt)| FallbackMutant {
                 name: m.name(true),
                 genre: m.genre.clone(),
                 reason,
                 blame: blame.to_vec(),
                 proven_unviable: proven_unviable(reason, blame),
+                schema_attempt: schema_attempt.cloned(),
             })
             .collect();
         self.proven_unviable = self
@@ -977,6 +982,9 @@ pub(crate) fn test_mutants(
     // every mutant, so a caught mutant was caught by its behavior, as it would be the
     // classic way; but the classic way the mutated text is read, which might make
     // tests fail, so a missed mutant is tested again that way.
+    // A missed or timed-out mutant that deletes a struct field is tested again that
+    // way too: the schema's original arm can fix a type the deletion leaves to
+    // inference, so the schema can build a mutant that the classic way can't.
     let mut work = embedding
         .embedded()
         .map(|(id, mutant)| {
@@ -986,10 +994,16 @@ pub(crate) fn test_mutants(
                 .iter()
                 .position(|k| *k == key)
                 .expect("mutant's selection was built");
-            let classic_if_missed = packages
+            let classic_if_missed = if packages
                 .read_files
                 .contains(&mutant.source_file.tree_relative_path.to_slash_path())
-                .then_some(FallbackReason::SourceReadByTestsMissedRetest);
+            {
+                Some(FallbackReason::SourceReadByTestsMissedRetest)
+            } else if mutant.genre == Genre::StructField {
+                Some(FallbackReason::StructFieldMissedRetest)
+            } else {
+                None
+            };
             Work {
                 id,
                 mutant: mutant.clone(),
@@ -1004,7 +1018,7 @@ pub(crate) fn test_mutants(
         .collect_vec();
     report.source_read_mutants = work
         .iter()
-        .filter(|w| w.classic_if_missed.is_some())
+        .filter(|w| w.classic_if_missed == Some(FallbackReason::SourceReadByTestsMissedRetest))
         .count();
     if report.source_read_mutants > 0 {
         debug!(
@@ -1197,7 +1211,7 @@ pub(crate) fn test_mutants(
     )? {
         match tested {
             Tested::Recorded(test) => report.mutant_tests.push(test),
-            Tested::NeedsClassic(id, reason) => embedding.fall_back(id, reason),
+            Tested::NeedsClassic(id, reason, attempt) => embedding.fall_back(id, reason, attempt),
         }
     }
     report.mutant_tests_wall_seconds = tests_start.elapsed().as_secs_f64();

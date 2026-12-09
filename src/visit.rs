@@ -989,7 +989,8 @@ impl<'ast> Visit<'ast> for DiscoveryVisitor<'_> {
                                 field_name: field_name_str,
                                 struct_name: struct_name.clone(),
                             }),
-                        );
+                        )
+                        .with_enclosing(Some(EnclosingSyntax::StructExpr(i.span().into())));
                         if !v.excluded_by_attr_re(&mutant.name) && v.options.allows_mutant(&mutant)
                         {
                             v.mutants.push(mutant);
@@ -2471,6 +2472,7 @@ mod test {
                     Some(EnclosingSyntax::BinaryExpr(span) | EnclosingSyntax::UnaryExpr(span)) => {
                         span.extract(code)
                     }
+                    Some(EnclosingSyntax::StructExpr(span)) => span.extract(code),
                     Some(EnclosingSyntax::MatchArm { pat, guard }) => format!(
                         "{} / {}",
                         pat.extract(code),
