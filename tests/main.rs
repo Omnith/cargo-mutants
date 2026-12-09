@@ -1501,29 +1501,64 @@ enum InterruptedStderr {
     Closed,
 }
 
-/// Processes whose command line contains `needle`, as `(pid, command)`.
+/// A running process, as `ps` lists it.
 #[cfg(unix)]
-fn processes_naming(needle: &str) -> Vec<(i32, String)> {
+#[derive(Debug)]
+struct ProcessEntry {
+    pid: i32,
+    pgid: i32,
+    command: String,
+}
+
+/// Every running process.
+#[cfg(unix)]
+fn all_processes() -> Vec<ProcessEntry> {
     // `-A` and `-ww` mean the same on macOS and Linux: every process, untruncated.
     let output = std::process::Command::new("ps")
-        .args(["-A", "-ww", "-o", "pid=", "-o", "command="])
+        .args(["-A", "-ww", "-o", "pid=", "-o", "pgid=", "-o", "command="])
         .output()
         .expect("run ps");
     assert!(output.status.success(), "ps failed: {output:?}");
     String::from_utf8_lossy(&output.stdout)
         .lines()
-        .filter(|line| line.contains(needle))
         .map(|line| {
-            let (pid, command) = line
+            let (process_id, rest) = line
                 .trim_start()
                 .split_once(' ')
-                .expect("ps line has a pid and a command");
-            (pid.parse().expect("pid is a number"), command.to_owned())
+                .expect("ps line has a pid and a pgid");
+            let rest = rest.trim_start();
+            let (group_id, command) = rest.split_once(' ').unwrap_or((rest, ""));
+            ProcessEntry {
+                pid: process_id.parse().expect("pid is a number"),
+                pgid: group_id.parse().expect("pgid is a number"),
+                command: command.trim_start().to_owned(),
+            }
         })
         .collect()
 }
 
-/// Owns a cargo-mutants child; when dropped, kills it and every process naming its tree.
+/// The processes of a cargo-mutants run on one tree: those whose command line names the
+/// tree, and every process in their process groups.
+///
+/// The leader of a test's group, `cargo test`, runs in the build directory without
+/// naming it, so only its group finds it. This test's own group, which holds
+/// cargo-mutants, is left out.
+#[cfg(unix)]
+fn processes_of_tree(tree_name: &str) -> Vec<ProcessEntry> {
+    let own_group = nix::unistd::getpgrp().as_raw();
+    let processes = all_processes();
+    let groups: HashSet<i32> = processes
+        .iter()
+        .filter(|p| p.command.contains(tree_name) && p.pgid != own_group)
+        .map(|p| p.pgid)
+        .collect();
+    processes
+        .into_iter()
+        .filter(|p| groups.contains(&p.pgid))
+        .collect()
+}
+
+/// Owns a cargo-mutants child; when dropped, kills it and every process of its tree.
 ///
 /// Kills by PID, so a failing test leaks nothing and touches nothing else.
 #[cfg(unix)]
@@ -1544,8 +1579,8 @@ impl Drop for KillTreeOnDrop {
             let _ = self.child.kill();
             let _ = self.child.wait();
         }
-        for (pid, _command) in processes_naming(&self.tree_name) {
-            let _ = kill(Pid::from_raw(pid), SIGKILL);
+        for process in processes_of_tree(&self.tree_name) {
+            let _ = kill(Pid::from_raw(process.pid), SIGKILL);
         }
     }
 }
@@ -1553,9 +1588,9 @@ impl Drop for KillTreeOnDrop {
 /// Interrupt cargo-mutants with SIGTERM while `hang_when_mutated`'s hanging mutant is
 /// under test, and return what it wrote to stderr, if that was read.
 ///
-/// Asserts that the hanging test process started, and that no process outlives
-/// cargo-mutants. The test binary is the process to look for: its path is inside the
-/// build directory, whose name contains the source tree's unique name.
+/// Asserts that the hanging test binary started, and that no process of the tree
+/// outlives cargo-mutants. The test binary's path is inside the build directory, whose
+/// name contains the source tree's unique name.
 ///
 /// The hanging test panics after 60 seconds by itself, so a leak is visible for that long.
 ///
@@ -1615,8 +1650,16 @@ fn interrupt_a_hanging_test(args: &[&str], stderr: InterruptedStderr) -> String 
     let stderr_thread = (stderr == InterruptedStderr::Read)
         .then(|| read_on_a_thread(Box::new(stderr_pipe.take().unwrap())));
 
-    // The baseline's test process also names the tree, and exits within a second: wait
-    // for one that is still there a second after it was first seen.
+    // Only the test binary counts: `rustc` and the linker name the tree too, and a
+    // build can run for over a second. The baseline's test binary exits within a second,
+    // so wait for one that is still there a second after it was first seen.
+    let is_test_binary = |command: &str| {
+        let argv0 = command.split(' ').next().unwrap_or_default();
+        Path::new(argv0)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("cargo_mutants_testdata_hang_when_mutated-"))
+    };
     let deadline = Instant::now() + OUTER_TIMEOUT;
     let mut first_seen: Vec<(i32, Instant)> = Vec::new();
     loop {
@@ -1630,9 +1673,13 @@ fn interrupt_a_hanging_test(args: &[&str], stderr: InterruptedStderr) -> String 
             "cargo-mutants exited early"
         );
         let now = Instant::now();
-        let running = processes_naming(&tree_name);
-        first_seen.retain(|(pid, _)| running.iter().any(|(p, _)| p == pid));
-        for (pid, _command) in &running {
+        let running: Vec<i32> = processes_of_tree(&tree_name)
+            .into_iter()
+            .filter(|p| is_test_binary(&p.command))
+            .map(|p| p.pid)
+            .collect();
+        first_seen.retain(|(pid, _)| running.contains(pid));
+        for pid in &running {
             if !first_seen.iter().any(|(p, _)| p == pid) {
                 first_seen.push((*pid, now));
             }
@@ -1664,10 +1711,10 @@ fn interrupt_a_hanging_test(args: &[&str], stderr: InterruptedStderr) -> String 
 
     // The process group was sent SIGTERM; give its members a moment to go.
     let deadline = Instant::now() + Duration::from_secs(10);
-    let mut left = processes_naming(&tree_name);
+    let mut left = processes_of_tree(&tree_name);
     while !left.is_empty() && Instant::now() < deadline {
         sleep(Duration::from_millis(100));
-        left = processes_naming(&tree_name);
+        left = processes_of_tree(&tree_name);
     }
     assert!(
         left.is_empty(),

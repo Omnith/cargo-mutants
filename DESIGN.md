@@ -202,6 +202,10 @@ up the CPU will continue.
 Therefore we need to also intercept the signal to cargo-mutants and manually
 pass it on to the subprocess group.
 
+To kill the group, cargo-mutants sends it `SIGTERM`, then `SIGKILL` to whatever
+of it is still there after 3 seconds. A test that handles `SIGTERM` gets that long
+to clean up. One that ignores it cannot hang the run.
+
 The loop that waits on the child kills the group on a timeout, a failed test or
 an interrupt. Any other way out of that loop, an error or a panic, drops the
 `Process`, and its `Drop` kills the group too. One such panic is writing the
