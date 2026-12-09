@@ -1490,30 +1490,118 @@ fn list_mutants_well_tested_exclude_folder_containing_backslash_on_windows() {
         );
 }
 
-/// If the test hangs and the user (in this case the test suite) interrupts it, then
-/// the `cargo test` child should be killed.
-///
-/// This is a bit hard to directly observe: the property that we really most care
-/// about is that _all_ grandchild processes are also killed and nothing is left
-/// behind. (On Unix, this is accomplished by use of a pgroup.) However that's a bit
-/// hard to mechanically check without reading and interpreting the process tree, which
-/// seems likely to be a bit annoying to do portably and without flakes.
-/// (But maybe we still should?)
-///
-/// An easier thing to test is that the cargo-mutants process _thinks_ it has killed
-/// the children, and we can observe this in the debug log.
-///
-/// In this test cargo-mutants has a very long timeout, but the test driver has a
-/// short timeout, so it should kill cargo-mutants.
-// TODO: An equivalent test on Windows?
+/// How an interrupt test treats cargo-mutants' stderr.
 #[cfg(unix)]
-#[test]
-fn interrupt_caught_and_kills_children() {
-    // Test a tree that has enough tests that we'll probably kill it before it completes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InterruptedStderr {
+    /// Read it to the end, as a terminal would.
+    Read,
+    /// Close the read end just before the interrupt, as when `tee` exits first on
+    /// Ctrl-C of `cargo mutants 2>&1 | tee log`.
+    Closed,
+}
 
+/// A running process, as `ps` lists it.
+#[cfg(unix)]
+#[derive(Debug)]
+struct ProcessEntry {
+    pid: i32,
+    pgid: i32,
+    command: String,
+}
+
+/// Every running process.
+#[cfg(unix)]
+fn all_processes() -> Vec<ProcessEntry> {
+    // `-A` and `-ww` mean the same on macOS and Linux: every process, untruncated.
+    let output = std::process::Command::new("ps")
+        .args(["-A", "-ww", "-o", "pid=", "-o", "pgid=", "-o", "command="])
+        .output()
+        .expect("run ps");
+    assert!(output.status.success(), "ps failed: {output:?}");
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(|line| {
+            let (process_id, rest) = line
+                .trim_start()
+                .split_once(' ')
+                .expect("ps line has a pid and a pgid");
+            let rest = rest.trim_start();
+            let (group_id, command) = rest.split_once(' ').unwrap_or((rest, ""));
+            ProcessEntry {
+                pid: process_id.parse().expect("pid is a number"),
+                pgid: group_id.parse().expect("pgid is a number"),
+                command: command.trim_start().to_owned(),
+            }
+        })
+        .collect()
+}
+
+/// The processes of a cargo-mutants run on one tree: those whose command line names the
+/// tree, and every process in their process groups.
+///
+/// The leader of a test's group, `cargo test`, runs in the build directory without
+/// naming it, so only its group finds it. This test's own group, which holds
+/// cargo-mutants, is left out.
+#[cfg(unix)]
+fn processes_of_tree(tree_name: &str) -> Vec<ProcessEntry> {
+    let own_group = nix::unistd::getpgrp().as_raw();
+    let processes = all_processes();
+    let groups: HashSet<i32> = processes
+        .iter()
+        .filter(|p| p.command.contains(tree_name) && p.pgid != own_group)
+        .map(|p| p.pgid)
+        .collect();
+    processes
+        .into_iter()
+        .filter(|p| groups.contains(&p.pgid))
+        .collect()
+}
+
+/// Owns a cargo-mutants child; when dropped, kills it and every process of its tree.
+///
+/// Kills by PID, so a failing test leaks nothing and touches nothing else.
+#[cfg(unix)]
+struct KillTreeOnDrop {
+    child: std::process::Child,
+    tree_name: String,
+}
+
+#[cfg(unix)]
+impl Drop for KillTreeOnDrop {
+    fn drop(&mut self) {
+        use nix::{
+            sys::signal::{SIGKILL, kill},
+            unistd::Pid,
+        };
+        // only a child not yet waited on still owns its pid
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+        for process in processes_of_tree(&self.tree_name) {
+            let _ = kill(Pid::from_raw(process.pid), SIGKILL);
+        }
+    }
+}
+
+/// Interrupt cargo-mutants with SIGTERM while `hang_when_mutated`'s hanging mutant is
+/// under test, and return what it wrote to stderr, if that was read.
+///
+/// Asserts that the hanging test binary started, and that no process of the tree
+/// outlives cargo-mutants. The test binary's path is inside the build directory, whose
+/// name contains the source tree's unique name.
+///
+/// The hanging test panics after 60 seconds by itself, so a leak is visible for that long.
+///
+/// This does not use `assert_cmd`'s `timeout`, which sends `SIGKILL`: cargo-mutants
+/// could not clean up.
+#[cfg(unix)]
+fn interrupt_a_hanging_test(args: &[&str], stderr: InterruptedStderr) -> String {
+    use std::io::Read;
     use std::process::{Command, Stdio};
-    use std::thread::sleep;
-    use std::time::Duration;
+    use std::thread::{sleep, spawn};
+    use std::time::{Duration, Instant};
 
     use nix::{
         sys::signal::{SIGTERM, kill},
@@ -1522,62 +1610,154 @@ fn interrupt_caught_and_kills_children() {
 
     use crate::integration_util::main_binary;
 
-    let tmp_src_dir = copy_of_testdata("well_tested");
-    // We can't use `assert_cmd` `timeout` here because that sends the child a `SIGKILL`,
-    // which doesn't give it a chance to clean up. And, `std::process::Command` only
-    // has an abrupt kill.
-
+    let tmp_src_dir = copy_of_testdata("hang_when_mutated");
+    let tree_name = tmp_src_dir
+        .path()
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
     // Drop RUST_BACKTRACE because the traceback mentions "panic" handler functions
-    // and we want to check that the process does not panic.
-
-    // Skip baseline because firstly it should already pass but more importantly
-    // #333 exhibited only during non-baseline scenarios.
-    let args = [
-        main_binary().to_str().unwrap(),
-        "mutants",
-        "--timeout=300",
-        "--baseline=skip",
-        "--level=trace",
-    ];
-
-    println!("Running: {args:?}");
-    let mut child = Command::new(args[0])
-        .args(&args[1..])
+    // and callers check that the process does not panic.
+    let child = Command::new(main_binary())
+        .args([
+            "mutants",
+            "--timeout=300",
+            "-F",
+            "should_stop -> bool with false",
+        ])
+        .args(args)
         .current_dir(&tmp_src_dir)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .env_remove("RUST_BACKTRACE")
         .spawn()
         .expect("spawn child");
+    let mut guard = KillTreeOnDrop {
+        child,
+        tree_name: tree_name.clone(),
+    };
+    let read_on_a_thread = |mut pipe: Box<dyn Read + Send>| {
+        spawn(move || {
+            let mut text = String::new();
+            pipe.read_to_string(&mut text).unwrap();
+            text
+        })
+    };
+    let stdout_thread = read_on_a_thread(Box::new(guard.child.stdout.take().unwrap()));
+    let mut stderr_pipe = guard.child.stderr.take();
+    let stderr_thread = (stderr == InterruptedStderr::Read)
+        .then(|| read_on_a_thread(Box::new(stderr_pipe.take().unwrap())));
 
-    sleep(Duration::from_secs(2)); // Let it get started
-    assert!(
-        child.try_wait().expect("try to wait for child").is_none(),
-        "child exited early"
-    );
+    // Only the test binary counts: `rustc` and the linker name the tree too, and a
+    // build can run for over a second. The baseline's test binary exits within a second,
+    // so wait for one that is still there a second after it was first seen.
+    let is_test_binary = |command: &str| {
+        let argv0 = command.split(' ').next().unwrap_or_default();
+        Path::new(argv0)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("cargo_mutants_testdata_hang_when_mutated-"))
+    };
+    let deadline = Instant::now() + OUTER_TIMEOUT;
+    let mut first_seen: Vec<(i32, Instant)> = Vec::new();
+    loop {
+        assert!(Instant::now() < deadline, "the hanging test never started");
+        assert!(
+            guard
+                .child
+                .try_wait()
+                .expect("try to wait for child")
+                .is_none(),
+            "cargo-mutants exited early"
+        );
+        let now = Instant::now();
+        let running: Vec<i32> = processes_of_tree(&tree_name)
+            .into_iter()
+            .filter(|p| is_test_binary(&p.command))
+            .map(|p| p.pid)
+            .collect();
+        first_seen.retain(|(pid, _)| running.contains(pid));
+        for pid in &running {
+            if !first_seen.iter().any(|(p, _)| p == pid) {
+                first_seen.push((*pid, now));
+            }
+        }
+        if first_seen
+            .iter()
+            .any(|(_, seen)| now.duration_since(*seen) > Duration::from_secs(1))
+        {
+            break;
+        }
+        sleep(Duration::from_millis(100));
+    }
 
+    drop(stderr_pipe);
     println!("Sending SIGTERM to cargo-mutants...");
-    kill(Pid::from_raw(child.id().cast_signed()), SIGTERM).expect("send SIGTERM");
+    kill(Pid::from_raw(guard.child.id().cast_signed()), SIGTERM).expect("send SIGTERM");
+    let deadline = Instant::now() + OUTER_TIMEOUT;
+    let status = loop {
+        if let Some(status) = guard.child.try_wait().expect("try to wait for child") {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "cargo-mutants did not exit");
+        sleep(Duration::from_millis(100));
+    };
+    println!("cargo-mutants exited: {status:?}");
+    println!("stdout:\n{}", stdout_thread.join().unwrap());
+    let stderr_text = stderr_thread.map_or_else(String::new, |t| t.join().unwrap());
+    println!("stderr:\n{stderr_text}");
 
-    println!("Wait for cargo-mutants to exit...");
-    let output = child
-        .wait_with_output()
-        .expect("wait for child after SIGTERM");
+    // The process group was sent SIGTERM; give its members a moment to go.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut left = processes_of_tree(&tree_name);
+    while !left.is_empty() && Instant::now() < deadline {
+        sleep(Duration::from_millis(100));
+        left = processes_of_tree(&tree_name);
+    }
+    assert!(
+        left.is_empty(),
+        "processes outlived cargo-mutants: {left:#?}"
+    );
+    stderr_text
+}
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    println!("stdout:\n{stdout}");
-    println!("stderr:\n{stderr}");
-
+/// If a mutant's test hangs and the user (in this case the test suite) interrupts
+/// cargo-mutants, then the test process is killed, and the interrupt is reported
+/// without a panic (#333).
+///
+/// The baseline is skipped because #333 exhibited only during non-baseline scenarios.
+// TODO: An equivalent test on Windows?
+#[cfg(unix)]
+#[test]
+fn interrupt_caught_and_kills_children() {
+    let stderr = interrupt_a_hanging_test(
+        &["--no-schemata", "--baseline=skip", "--level=trace"],
+        InterruptedStderr::Read,
+    );
     assert!(stderr.contains("interrupted"));
-    // We used to look here for some other trace messages about how it's interrupted, but
-    // that seems to be racy: sometimes the parent sees the child interrupted before it
-    // emits these messages? Anyhow, it's not essential.
-
-    // This shouldn't cause a panic though (#333)
     assert!(!stderr.contains("panic"));
     // And we don't want duplicate messages about workers failing.
     assert!(!stderr.contains("Worker thread failed"));
+}
+
+/// An interrupt kills the hanging test even when nothing reads stderr any more, and
+/// writing the interrupt message there fails.
+#[cfg(unix)]
+#[test]
+fn interrupt_kills_children_after_stderr_closes() {
+    interrupt_a_hanging_test(
+        &["--no-schemata", "--baseline=skip"],
+        InterruptedStderr::Closed,
+    );
+}
+
+/// The same in a schemata run, which runs the test binary itself rather than `cargo test`.
+#[cfg(unix)]
+#[test]
+fn interrupt_kills_children_after_stderr_closes_with_schemata() {
+    interrupt_a_hanging_test(&["--schemata"], InterruptedStderr::Closed);
 }
 
 /// When cargo-mutants is interrupted, `outcomes.json` still records every mutant that

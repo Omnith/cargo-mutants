@@ -202,6 +202,25 @@ up the CPU will continue.
 Therefore we need to also intercept the signal to cargo-mutants and manually
 pass it on to the subprocess group.
 
+To kill the group, cargo-mutants sends it `SIGTERM`, then `SIGKILL` to whatever
+of it is still there after at least 3 seconds. A test that handles `SIGTERM` gets
+that long to clean up. One that ignores it cannot hang the run. A group that exits
+on `SIGTERM` is not held for the grace: cargo-mutants polls until it is gone.
+
+On Linux a dead member stays in the group as a zombie until its parent reaps it,
+and an orphan's parent is PID 1. If PID 1 never reaps, every termination waits the
+whole grace. That costs time, not verdicts. The trigger is running cargo-mutants as
+PID 1, as in a plain `docker run`, or under an init that does not reap. The remedy
+is an init that reaps, such as `docker run --init`, or making cargo-mutants a
+subreaper that reaps the group with `waitpid(-pgid, WNOHANG)`.
+
+The loop that waits on the child kills the group on a timeout, a failed test or
+an interrupt. Any other way out of that loop, an error or a panic, drops the
+`Process`, and its `Drop` kills the group too. One such panic is writing the
+interrupt message when nothing reads stderr any more, as on Ctrl-C of
+`cargo mutants 2>&1 | tee log`. Nothing runs when cargo-mutants itself gets
+`SIGKILL`, so that still leaves the group running.
+
 ## Output directory handling
 
 Various output files, including the text output from all the cargo commands are

@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 use camino::Utf8Path;
 use serde::Serialize;
-use tracing::{Level, debug, span, trace};
+use tracing::{Level, debug, span, trace, warn};
 
 use crate::Result;
 use crate::console::Console;
@@ -179,6 +179,9 @@ impl Process {
 
     /// Terminate the subprocess, initially gently and then harshly.
     ///
+    /// On Unix its process group gets `SIGTERM`, then `SIGKILL` if any of it is still
+    /// there after a grace period. On Windows the child is killed at once.
+    ///
     /// Blocks until the subprocess is terminated and then returns the exit status.
     ///
     /// The status might not be `Timeout` if this raced with a normal exit.
@@ -186,13 +189,37 @@ impl Process {
     fn terminate(&mut self) -> Result<()> {
         let _span = span!(Level::DEBUG, "terminate_child", pid = self.child.id()).entered();
         debug!("terminating child process");
-        terminate_child(&mut self.child)?;
+        if let Err(err) = terminate_child(&mut self.child) {
+            warn!(?err, "failed to terminate child");
+            return Err(err);
+        }
         trace!("wait for child after termination");
         match self.child.wait() {
             Err(err) => debug!(?err, "Failed to wait for child after termination"),
             Ok(exit) => debug!("terminated child exit status {exit:?}"),
         }
         Ok(())
+    }
+}
+
+/// Kill a child that is still running when its `Process` is dropped.
+///
+/// `std::process::Child` does not kill on drop. Without this, an error or a panic
+/// between `start` and the child's exit leaves the child running, and on Unix it
+/// outlives cargo-mutants in its own process group. Logging an interrupt to a stderr
+/// that nobody reads any more is one such panic.
+impl Drop for Process {
+    fn drop(&mut self) {
+        // a child already waited on gives its saved status here, so a pid that may have
+        // been reused is never signalled
+        if let Ok(None) = self.child.try_wait() {
+            // no logging here, and none in `terminate_child`: a drop while unwinding from
+            // a failed write to the terminal would panic again and abort before the child
+            // is reaped
+            if terminate_child(&mut self.child).is_ok() {
+                let _ = self.child.wait();
+            }
+        }
     }
 }
 
@@ -342,5 +369,92 @@ mod env_test {
             };
             assert_eq!(child_sees(&env), "set");
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod terminate_test {
+    use std::fs::read_to_string;
+    use std::sync::mpsc::channel;
+    use std::thread::{sleep, spawn};
+    use std::time::{Duration, Instant};
+
+    use camino::Utf8Path;
+    use nix::errno::Errno;
+    use nix::sys::signal::{SIGKILL, killpg};
+    use nix::unistd::Pid;
+
+    use super::{Env, Exit, Process};
+    use crate::console::Console;
+    use crate::output::OutputDir;
+
+    /// Run `sh -c script` in `dir` with a test timeout, as a mutant's tests are run.
+    fn run_shell(script: &str, dir: &Utf8Path, timeout: Duration) -> Exit {
+        let mut output_dir = OutputDir::new(dir).unwrap();
+        let mut log = output_dir.start_log("shell").unwrap();
+        let argv = ["sh", "-c", script].map(str::to_owned);
+        Process::run(
+            &argv,
+            &Env::default(),
+            dir,
+            Some(timeout),
+            None,
+            &mut log,
+            &Console::new(),
+            None,
+        )
+        .unwrap()
+    }
+
+    /// A child that handles `SIGTERM` gets time to run its handler, and one that
+    /// outlasts it is killed, so that terminating a child neither cuts its cleanup
+    /// short nor waits forever.
+    #[test]
+    fn timed_out_child_that_traps_sigterm_runs_its_handler_and_is_then_killed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tmp_path = Utf8Path::from_path(tmp.path()).unwrap().to_owned();
+        let (sender, receiver) = channel();
+        let run_path = tmp_path.clone();
+        spawn(move || {
+            // the handler takes a second, so it finishes only if the group gets time
+            // after SIGTERM; then the loop carries on, so only SIGKILL ends it
+            let script = "echo $$ > pgid; trap 'sleep 1; echo done > handled' TERM; \
+                          while :; do sleep 1; done";
+            sender
+                .send(run_shell(script, &run_path, Duration::from_secs(1)))
+                .unwrap();
+        });
+        let exit = receiver.recv_timeout(Duration::from_secs(30));
+        let pgid = Pid::from_raw(
+            read_to_string(tmp_path.join("pgid"))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap(),
+        );
+        if exit.is_err() {
+            let _ = killpg(pgid, SIGKILL);
+        }
+        assert_eq!(exit.expect("the child was terminated"), Exit::Timeout);
+        assert_eq!(read_to_string(tmp_path.join("handled")).unwrap(), "done\n");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !matches!(killpg(pgid, None), Err(Errno::ESRCH | Errno::EPERM)) {
+            assert!(Instant::now() < deadline, "the child's group outlived it");
+            sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// A child that exits on `SIGTERM` is not held for the grace period, so stopping a
+    /// mutant's tests, which happens for every caught mutant, stays fast.
+    #[test]
+    fn timed_out_child_that_exits_on_sigterm_is_not_held_for_the_grace_period() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tmp_path = Utf8Path::from_path(tmp.path()).unwrap();
+        let start = Instant::now();
+        let exit = run_shell("sleep 60", tmp_path, Duration::from_millis(500));
+        let elapsed = start.elapsed();
+        assert_eq!(exit, Exit::Timeout);
+        // the grace period is at least 3 s, so this is well clear of both sides
+        assert!(elapsed < Duration::from_millis(2500), "took {elapsed:?}");
     }
 }
